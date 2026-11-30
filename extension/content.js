@@ -4,13 +4,23 @@
       ? "gemini"
       : location.hostname === "chat.deepseek.com"
         ? "deepseek"
-        : "chatgpt";
+        : location.hostname === "chat.qwen.ai"
+          ? "qwen"
+          : location.hostname === "copilot.com" ||
+              location.hostname === "copilot.microsoft.com" ||
+              location.hostname.endsWith(".copilot.com")
+            ? "copilot"
+            : "chatgpt";
   const PLATFORM_LABEL =
     PLATFORM === "gemini"
       ? "Gemini"
       : PLATFORM === "deepseek"
         ? "DeepSeek"
-        : "ChatGPT";
+        : PLATFORM === "qwen"
+          ? "Qwen"
+          : PLATFORM === "copilot"
+            ? "Copilot"
+            : "ChatGPT";
 
   const DEFAULT_CONFIG = {
     serverUrl: "http://127.0.0.1:19888",
@@ -117,6 +127,12 @@ ls -la
     } else if (PLATFORM === "deepseek") {
       const m = path.match(/\/a\/chat\/s\/([a-zA-Z0-9_-]+)/);
       if (m) return `deepseek:${m[1]}`;
+    } else if (PLATFORM === "qwen") {
+      const m = path.match(/\/c\/([a-zA-Z0-9_-]+)/);
+      if (m) return `qwen:${m[1]}`;
+    } else if (PLATFORM === "copilot") {
+      const m = path.match(/\/(?:chat\/conversation|chats|chat|c)\/([a-zA-Z0-9_-]+)/);
+      if (m && m[1] !== "conversation") return `copilot:${m[1]}`;
     }
     try {
       let fallback = sessionStorage.getItem("cls_tab_session_id");
@@ -544,12 +560,36 @@ ls -la
             ".ds-markdown--streaming",
             "._4f9bf79 .ds-loading",
           ]
-        : [
-            'button[data-testid="stop-button"]',
-            'button[data-testid="stop-generating-button"]',
-            'button[aria-label="Stop generating" i]',
-            'button[aria-label="Stop streaming" i]',
-          ];
+        : PLATFORM === "qwen"
+          ? [
+              'button[aria-label*="Stop" i]',
+              'button[aria-label*="Dừng" i]',
+              'button[aria-label*="停止" i]',
+              '[role="button"][aria-label*="Stop" i]',
+              '[role="button"][aria-label*="Dừng" i]',
+              '[role="button"][aria-label*="停止" i]',
+              "form button i.icon-StopIcon",
+              "i.icon-StopIcon",
+              "button.stop-button",
+              ".message-input-right-button-stop",
+              ".qwen-markdown--streaming",
+            ]
+          : PLATFORM === "copilot"
+            ? [
+                'button[data-testid*="stop" i]',
+                'button[aria-label*="Stop" i]',
+                'button[aria-label*="Dừng" i]',
+                'button[aria-label*="Ngừng" i]',
+                '[role="button"][aria-label*="Stop" i]',
+                '[data-testid="ai-message"][aria-busy="true"]',
+                '[data-content="ai-message"][aria-busy="true"]',
+              ]
+            : [
+                'button[data-testid="stop-button"]',
+                'button[data-testid="stop-generating-button"]',
+                'button[aria-label="Stop generating" i]',
+                'button[aria-label="Stop streaming" i]',
+              ];
 
     const isVisible = (element) => {
       const rect = element.getBoundingClientRect();
@@ -574,16 +614,30 @@ ls -la
           return true;
         }
       }
-    } else if (PLATFORM === "deepseek") {
-      const editor = [...document.querySelectorAll("textarea#chat-input, textarea")].find(isVisible);
-      const composer = editor?.closest(".bf38813a, .ec4f5d61, form") || editor?.parentElement?.parentElement;
+    } else if (PLATFORM === "deepseek" || PLATFORM === "qwen" || PLATFORM === "copilot") {
+      const editorSel = PLATFORM === "deepseek"
+        ? "textarea#chat-input, textarea"
+        : PLATFORM === "qwen"
+          ? 'textarea.message-input-textarea, #chat-input, div[contenteditable="true"][role="textbox"], textarea'
+          : '#m365-chat-editor-target-element, [data-lexical-editor="true"], textarea#userInput, textarea[data-testid="composer-input"], [contenteditable="true"][role="textbox"], textarea';
+      const editor = [...document.querySelectorAll(editorSel)].find(isVisible);
+      const composer = PLATFORM === "deepseek"
+        ? (editor?.closest(".bf38813a, .ec4f5d61, form") || editor?.parentElement?.parentElement)
+        : PLATFORM === "qwen"
+          ? (editor?.closest(".message-input-container, .chat-input-container, form") || editor?.parentElement?.parentElement?.parentElement)
+          : (editor?.closest('.fai-BebopLiteChatInput, [class*="ChatInput"], [data-testid="composer"], form, [class*="composer"], [class*="input"]') || editor?.parentElement?.parentElement?.parentElement);
       if (composer) {
-        const actionBtns = [...composer.querySelectorAll('div[role="button"].ds-icon-button, button.ds-icon-button, div[role="button"]')];
+        const actionBtns = [...composer.querySelectorAll('div[role="button"], button')];
         const hasStopSquare = actionBtns.some((btn) => {
-          if (!isVisible(btn) || btn.getAttribute("aria-disabled") === "true") return false;
+          if (!isVisible(btn) || btn.disabled || btn.getAttribute("aria-disabled") === "true") return false;
           const rect = btn.querySelector("svg rect");
           const label = (btn.getAttribute("aria-label") || "").toLowerCase();
-          return Boolean(rect) || label.includes("stop") || label.includes("dừng") || label.includes("停止");
+          const cls = typeof btn.className === "string" ? btn.className.toLowerCase() : "";
+          return Boolean(rect) ||
+            label.includes("stop") ||
+            label.includes("dừng") ||
+            label.includes("停止") ||
+            cls.includes("stop");
         });
         if (hasStopSquare) return true;
       }
@@ -593,13 +647,45 @@ ls -la
   }
 
   function getCodeElement(preEl) {
-    return preEl.querySelector("code, .cm-content") || preEl;
+    return (
+      preEl.querySelector(
+        '[data-virtualized-code-find-root="true"] [role="textbox"][aria-readonly="true"], code, .cm-content, .view-lines'
+      ) || preEl
+    );
   }
 
-  const GEMINI_GENERIC_HEADERS = new Set([
+  function extractCodeText(preEl, codeEl) {
+    const target = codeEl || getCodeElement(preEl);
+    if (!target) return "";
+    const virtualLines = [...target.querySelectorAll("[data-line-index]")];
+    if (virtualLines.length) {
+      return virtualLines
+        .map((line) => (line.innerText || line.textContent || "").replace(/\u00a0/g, " "))
+        .join("\n");
+    }
+    const viewLines = target.classList?.contains("view-lines")
+      ? target
+      : target.querySelector?.(".view-lines") || preEl?.querySelector?.(".view-lines");
+    if (viewLines) {
+      const lines = [...viewLines.querySelectorAll(".view-line")];
+      if (lines.length) {
+        return lines
+          .map((line) => (line.innerText || line.textContent || "").replace(/\u00a0/g, " "))
+          .join("\n");
+      }
+    }
+    return (target.innerText || target.textContent || "").replace(/\u00a0/g, " ");
+  }
+
+  const GENERIC_CODE_HEADERS = new Set([
     "đoạn mã",
+    "văn bản",
     "code snippet",
     "code",
+    "text",
+    "plain text",
+    "plaintext",
+    "snippet",
     "shell-exec",
   ]);
 
@@ -634,6 +720,15 @@ ls -la
     )
       return "";
 
+    const directDataLang = (
+      codeEl?.getAttribute?.("data-language") ||
+      codeEl?.getAttribute?.("data-lang") ||
+      preEl.getAttribute?.("data-language") ||
+      preEl.getAttribute?.("data-lang") ||
+      ""
+    ).trim().toLowerCase();
+    if (SUPPORTED_LANGS.has(directDataLang)) return directDataLang;
+
     const cls = `${typeof codeEl?.className === "string" ? codeEl.className : ""} ${typeof preEl?.className === "string" ? preEl.className : ""}`;
     const match = cls.match(/language-([a-z0-9_-]+)/i);
     if (match) return match[1].toLowerCase();
@@ -642,7 +737,11 @@ ls -la
       ? preEl.closest("code-block, .code-block")
       : PLATFORM === "deepseek"
         ? preEl.closest(".md-code-block")
-        : null;
+        : PLATFORM === "qwen"
+          ? preEl.closest(".qwen-markdown-code, .code-block, [class*='code-block'], [class*='markdown-code'], [class*='codeBlock']")
+          : PLATFORM === "copilot"
+            ? preEl.closest('.scriptor-component-code-block, .scriptor-codeblock-virtualized, [id^="code-block-host-"], [data-testid*="code"], [class*="code-block"], [class*="CodeBlock"], [class*="codeBlock"]')
+            : null;
 
     if (PLATFORM === "deepseek" && platformCodeBlock) {
       const infoEl = platformCodeBlock.querySelector(
@@ -652,6 +751,74 @@ ls -la
       if (SUPPORTED_LANGS.has(infoLabel)) return infoLabel;
     }
 
+    let sawGenericHeader = false;
+
+    if (PLATFORM === "qwen") {
+      if (platformCodeBlock) {
+        const dataLang = (
+          platformCodeBlock.getAttribute("data-language") ||
+          platformCodeBlock.getAttribute("data-lang") ||
+          preEl.getAttribute("data-language") ||
+          preEl.getAttribute("data-lang") ||
+          ""
+        ).trim().toLowerCase();
+        if (SUPPORTED_LANGS.has(dataLang)) return dataLang;
+
+        const infoEls = platformCodeBlock.querySelectorAll(
+          ".qwen-markdown-code-header span, [class*='code-header'] span, [class*='code-block-header'] span, [class*='codeHeader'] span, [class*='code-block'] [class*='lang'], [class*='code-block-title'], [class*='language']"
+        );
+        for (const infoEl of infoEls) {
+          const infoLabel = (infoEl?.textContent || "").trim().toLowerCase();
+          if (SUPPORTED_LANGS.has(infoLabel)) return infoLabel;
+          if (GENERIC_CODE_HEADERS.has(infoLabel)) sawGenericHeader = true;
+        }
+      }
+
+      const prevSibling = preEl.previousElementSibling;
+      if (prevSibling && !prevSibling.classList?.contains("cls-bar")) {
+        for (const el of [prevSibling, ...prevSibling.querySelectorAll("span, div, p")]) {
+          const label = (el.textContent || "").trim().toLowerCase();
+          if (SUPPORTED_LANGS.has(label)) return label;
+          if (GENERIC_CODE_HEADERS.has(label)) sawGenericHeader = true;
+        }
+      }
+    }
+
+    let copilotSawMisdetectedHtml = false;
+
+    if (PLATFORM === "copilot") {
+      if (platformCodeBlock) {
+        const dataLang = (
+          platformCodeBlock.getAttribute("data-language") ||
+          platformCodeBlock.getAttribute("data-lang") ||
+          preEl.getAttribute("data-language") ||
+          preEl.getAttribute("data-lang") ||
+          ""
+        ).trim().toLowerCase();
+        if (SUPPORTED_LANGS.has(dataLang)) return dataLang;
+
+        const infoEls = platformCodeBlock.querySelectorAll(
+          "[class*='header'] span, [class*='Header'] span, [class*='lang'], [class*='language']"
+        );
+        for (const infoEl of infoEls) {
+          const infoLabel = (infoEl?.textContent || "").trim().toLowerCase();
+          if (SUPPORTED_LANGS.has(infoLabel)) return infoLabel;
+          if (GENERIC_CODE_HEADERS.has(infoLabel)) sawGenericHeader = true;
+          if (infoLabel === "html" || infoLabel === "xml") copilotSawMisdetectedHtml = true;
+        }
+      }
+
+      const prevSibling = preEl.previousElementSibling;
+      if (prevSibling && !prevSibling.classList?.contains("cls-bar")) {
+        for (const el of [prevSibling, ...prevSibling.querySelectorAll("span, div, p")]) {
+          const label = (el.textContent || "").trim().toLowerCase();
+          if (SUPPORTED_LANGS.has(label)) return label;
+          if (GENERIC_CODE_HEADERS.has(label)) sawGenericHeader = true;
+          if (label === "html" || label === "xml") copilotSawMisdetectedHtml = true;
+        }
+      }
+    }
+
     const roots = [
       platformCodeBlock,
       preEl.parentElement,
@@ -659,10 +826,8 @@ ls -la
       preEl.parentElement?.parentElement?.parentElement,
     ].filter(Boolean);
 
-    let sawGenericGeminiHeader = false;
-
     for (const root of new Set(roots)) {
-      if (root.querySelectorAll("pre").length > 1) continue;
+      if (root.querySelectorAll("pre, .cm-editor, .monaco-editor").length > 1) continue;
 
       for (const el of root.querySelectorAll("span, div, button")) {
         if (el.closest(".cls-output, .cls-bar, #cls-floating-pill, .cls-output-wrapper"))
@@ -676,18 +841,40 @@ ls -la
 
         const label = (el.textContent || "").trim().toLowerCase();
         if (SUPPORTED_LANGS.has(label)) return label;
-        if (PLATFORM === "gemini" && GEMINI_GENERIC_HEADERS.has(label)) {
-          sawGenericGeminiHeader = true;
+        if (
+          (PLATFORM === "gemini" || PLATFORM === "qwen" || PLATFORM === "copilot") &&
+          GENERIC_CODE_HEADERS.has(label)
+        ) {
+          sawGenericHeader = true;
+        }
+        if (PLATFORM === "copilot" && (label === "html" || label === "xml")) {
+          copilotSawMisdetectedHtml = true;
         }
       }
     }
 
-    if (PLATFORM === "gemini" && sawGenericGeminiHeader) {
-      const codeText = codeEl?.textContent || "";
+    if (PLATFORM === "gemini" && sawGenericHeader) {
+      const codeText = extractCodeText(preEl, codeEl);
       if (looksLikeShellCommand(codeText)) {
         return "shell-exec";
       }
       return "bash";
+    }
+
+    if (PLATFORM === "qwen") {
+      const codeText = extractCodeText(preEl, codeEl);
+      if (looksLikeShellCommand(codeText)) {
+        return "shell-exec";
+      }
+      if (sawGenericHeader) return "bash";
+    }
+
+    if (PLATFORM === "copilot") {
+      const codeText = extractCodeText(preEl, codeEl);
+      if (looksLikeShellCommand(codeText)) {
+        return "shell-exec";
+      }
+      if (sawGenericHeader && !copilotSawMisdetectedHtml) return "bash";
     }
 
     return "";
@@ -718,13 +905,38 @@ ls -la
             'textarea[placeholder*="DeepSeek" i]',
             "textarea",
           ].join(", ")
-        : [
-            "#prompt-textarea",
-            'div[contenteditable="true"][role="textbox"]',
-            "textarea",
-          ].join(", ");
+        : PLATFORM === "qwen"
+          ? [
+              "textarea.message-input-textarea",
+              "#chat-input",
+              'textarea[placeholder*="Qwen" i]',
+              'div[contenteditable="true"][role="textbox"]',
+              "textarea",
+            ].join(", ")
+          : PLATFORM === "copilot"
+            ? [
+                "#m365-chat-editor-target-element",
+                '[data-lexical-editor="true"][contenteditable="true"]',
+                'span[contenteditable="true"][role="textbox"]',
+                'div[contenteditable="true"][role="textbox"]',
+                "textarea#userInput",
+                'textarea[data-testid="composer-input"]',
+                'textarea[placeholder*="Copilot" i]',
+                "textarea",
+              ].join(", ")
+            : [
+                "#prompt-textarea",
+                'div[contenteditable="true"][role="textbox"]',
+                "textarea",
+              ].join(", ");
 
-    const editor = [...document.querySelectorAll(editorSelector)].find(isVisible);
+    const visibleEditors = [...document.querySelectorAll(editorSelector)].filter(
+      (el) =>
+        isVisible(el) &&
+        !el.closest("aside, nav, header, [role='dialog'], .cls-root-popover, #cls-floating-pill")
+    );
+    visibleEditors.sort((a, b) => b.getBoundingClientRect().bottom - a.getBoundingClientRect().bottom);
+    const editor = visibleEditors[0];
 
     if (!editor) {
       return {
@@ -755,6 +967,7 @@ ls -la
       };
     }
 
+    editor.click?.();
     editor.focus();
 
     if (editor.tagName === "TEXTAREA" || editor.tagName === "INPUT") {
@@ -774,6 +987,14 @@ ls -la
         data: text,
       }));
       editor.dispatchEvent(new Event("change", { bubbles: true }));
+
+      if (!normalize(readEditor()).includes("[Local Shell Result]")) {
+        try {
+          editor.focus();
+          editor.select?.();
+          document.execCommand("insertText", false, text);
+        } catch {}
+      }
     } else {
       try {
         const selection = window.getSelection();
@@ -788,7 +1009,7 @@ ls -la
         inserted = document.execCommand("insertText", false, text);
       } catch {}
 
-      if (!inserted || !normalize(readEditor())) {
+      if (!inserted || !normalize(readEditor()).includes("[Local Shell Result]")) {
         try {
           const data = new DataTransfer();
           data.setData("text/plain", text);
@@ -800,15 +1021,21 @@ ls -la
         } catch {}
       }
 
-      if (!normalize(readEditor())) {
-        editor.textContent = text;
+      if (!normalize(readEditor()).includes("[Local Shell Result]")) {
+        editor.innerText = text;
+        editor.dispatchEvent(new InputEvent("beforeinput", {
+          bubbles: true,
+          cancelable: true,
+          inputType: "insertText",
+          data: text,
+        }));
         editor.dispatchEvent(new InputEvent("input", {
           bubbles: true,
           inputType: "insertText",
           data: text,
         }));
-      } else if (PLATFORM === "gemini") {
-        // Ensure Quill/Angular change detection notices the updated content
+      } else if (PLATFORM === "gemini" || PLATFORM === "qwen") {
+        // Ensure framework change detection notices the updated content
         editor.dispatchEvent(new Event("input", { bubbles: true }));
       }
     }
@@ -853,19 +1080,42 @@ ls -la
             ".ec4f5d61 div[role='button'].ds-icon-button:last-of-type",
             'button[type="submit"]',
           ]
-        : [
-            'button[data-testid="send-button"]',
-            'button[data-testid="composer-send-button"]',
-            "button#composer-submit-button",
-            'button[aria-label*="Send" i]',
-            'button[aria-label*="Gửi" i]',
-            'button[type="submit"]',
-          ];
+        : PLATFORM === "qwen"
+          ? [
+              "#send-message-button",
+              ".message-input-right-button-send",
+              'button[aria-label*="Send" i]',
+              'button[aria-label*="Gửi" i]',
+              'button[aria-label*="发送" i]',
+              '[role="button"][aria-label*="Send" i]',
+              '[role="button"][aria-label*="Gửi" i]',
+              '[role="button"][aria-label*="发送" i]',
+              'button[type="submit"]',
+            ]
+          : PLATFORM === "copilot"
+            ? [
+                'button[data-testid="submit-button"]',
+                'button[data-testid="send-button"]',
+                'button[aria-label*="Submit" i]',
+                'button[aria-label*="Send" i]',
+                'button[aria-label*="Gửi" i]',
+                '.fai-BebopLiteChatInput__actions button:not([data-testid="PlusMenuButton"])',
+                'button[type="submit"]',
+              ]
+            : [
+                'button[data-testid="send-button"]',
+                'button[data-testid="composer-send-button"]',
+                "button#composer-submit-button",
+                'button[aria-label*="Send" i]',
+                'button[aria-label*="Gửi" i]',
+                'button[type="submit"]',
+              ];
 
     const findSendButton = () => {
       const scope =
-        editor.closest("form, .input-area, .text-input-field, chat-input, .bf38813a, .ec4f5d61") ||
+        editor.closest('form, .input-area, .text-input-field, chat-input, .bf38813a, .ec4f5d61, .message-input-container, .chat-input-container, .fai-BebopLiteChatInput, [class*="ChatInput"], [data-testid="composer"], [class*="composer"]') ||
         (PLATFORM === "deepseek" ? editor.parentElement?.parentElement : null) ||
+        (PLATFORM === "qwen" || PLATFORM === "copilot" ? editor.parentElement?.parentElement?.parentElement : null) ||
         document;
       const scopes = scope !== document ? [scope, document] : [document];
 
@@ -893,7 +1143,7 @@ ls -la
         }
       }
 
-      if (PLATFORM === "deepseek") {
+      if (PLATFORM === "deepseek" || PLATFORM === "qwen" || PLATFORM === "copilot") {
         // Walk up from textarea to locate the composer container holding both textarea and the send icon button
         let container = editor.parentElement;
         for (let depth = 0; depth < 5 && container && container !== document.body; depth++) {
@@ -903,15 +1153,19 @@ ls -la
             if (!isVisible(btn)) return false;
             if (btn.disabled || btn.getAttribute("aria-disabled") === "true") return false;
             if (btn.classList.contains("disabled") || btn.classList.contains("ds-icon-button--disabled")) return false;
-            if (!btn.querySelector("svg")) return false;
-            // Ignore mode toggle pills like DeepThink / Search that have visible text labels
+            if (!btn.querySelector("svg, i")) return false;
+            const label = (btn.getAttribute("aria-label") || "").toLowerCase();
+            if (["voice", "dictate", "stop", "microphone", "micrô", "thoại", "dừng", "ngừng", "attach", "upload", "đính kèm"].some((w) => label.includes(w))) {
+              return false;
+            }
+            // Ignore mode toggle pills like DeepThink / Thinking / Search that have visible text labels
             const btnText = (btn.innerText || btn.textContent || "").trim();
             if (btnText.length > 0) return false;
             return true;
           });
 
           if (roleButtons.length > 0) {
-            // Pick the rightmost icon-only button in the composer (DeepSeek places Send at the bottom-right)
+            // Pick the rightmost icon-only button in the composer (places Send at the bottom-right)
             roleButtons.sort((a, b) => {
               const ra = a.getBoundingClientRect();
               const rb = b.getBoundingClientRect();
@@ -1139,7 +1393,7 @@ ls -la
   async function executeBlock(preEl, codeEl, barBtn, source = "manual") {
     if (!preEl || !codeEl || preEl.dataset.clsExecuting === "1") return false;
 
-    const command = (codeEl.textContent || "").trim();
+    const command = extractCodeText(preEl, codeEl).trim();
     if (!command) return false;
 
     if (source === "auto") {
@@ -1264,7 +1518,7 @@ ls -la
       refreshCheckpointStatus();
       const forwardResult = await insertTextAndSend(replyText);
       if (!forwardResult.ok) {
-        headerInfo.textContent += " · Forward failed";
+        headerInfo.textContent += ` · Forward failed (${forwardResult.reason})`;
         setAutoStatus("Forward failed", forwardResult.reason);
       } else if (!forwardResult.sent) {
         headerInfo.textContent += " · Not sent";
@@ -1308,13 +1562,14 @@ ls -la
     if (
       !preEl ||
       preEl.classList.contains("cls-output") ||
-      preEl.closest(".cls-output, .cls-bar, #cls-floating-pill, .cls-output-wrapper, .ds-think-content")
+      preEl.closest(".cls-output, .cls-bar, #cls-floating-pill, .cls-output-wrapper, .ds-think-content, [class*='think-content'], [class*='thinking-content'], [class*='reasoning-content']")
     )
       return;
     if (preEl.dataset.clsAttached === "1" || preEl.closest("[data-cls-attached='1']")) return;
 
     const codeEl = getCodeElement(preEl);
-    if (!codeEl || !(codeEl.textContent || "").trim()) return;
+    const cmdText = extractCodeText(preEl, codeEl).trim();
+    if (!codeEl || !cmdText) return;
 
     const lang = detectLang(preEl, codeEl);
     if (!SUPPORTED_LANGS.has(lang)) return;
@@ -1332,8 +1587,6 @@ ls -la
     const tagSpan = document.createElement("span");
     tagSpan.className = "cls-tag";
     tagSpan.textContent = lang;
-
-    const cmdText = (codeEl.textContent || "").trim();
     const tier = classifyCommandTier(cmdText);
     const tierSpan = document.createElement("span");
     if (tier === "read-only") {
@@ -1399,6 +1652,133 @@ ls -la
       if (markdowns.length) {
         return [...new Set(markdowns.map((md) => md.closest(".ds-message") || md))];
       }
+      return [];
+    }
+
+    if (PLATFORM === "qwen") {
+      const isMessageItem = (el) => {
+        if (!el || el === document.body) return false;
+        const cls = typeof el.className === "string" ? el.className.toLowerCase() : "";
+        if (/(list|container|wrapper|scroll|history|thread|chat-body)/.test(cls)) return false;
+        return /(message-item|chat-message|assistant-message|response-message|message-assistant)/.test(cls) ||
+          el.hasAttribute("data-message-id") ||
+          el.getAttribute("data-message-author-role") === "assistant" ||
+          el.getAttribute("data-role") === "assistant";
+      };
+      const findMessageRoot = (node) => {
+        let cur = node;
+        for (let i = 0; i < 6 && cur && cur !== document.body; i++) {
+          if (isMessageItem(cur)) return cur;
+          cur = cur.parentElement;
+        }
+        return node;
+      };
+      const selectors = [
+        "[data-message-author-role='assistant']",
+        "[data-role='assistant']",
+        ".chat-assistant-message",
+        ".message-assistant",
+        "[class*='assistant-message']",
+        "[class*='response-message']",
+        ".qwen-markdown",
+        "[class*='qwen-markdown']",
+        "[class*='markdown-content']",
+      ];
+      for (const selector of selectors) {
+        const nodes = [...document.querySelectorAll(selector)].filter((node) =>
+          !node.closest("[data-message-author-role='user'], [data-role='user'], [class*='user-message'], [class*='think-content'], [class*='thinking-content'], [class*='reasoning-content']") &&
+          (node.innerText || node.textContent || "").trim()
+        );
+        if (nodes.length) {
+          return [...new Set(nodes.map(findMessageRoot))];
+        }
+      }
+      return [];
+    }
+
+    if (PLATFORM === "copilot") {
+      const isUserNode = (el) =>
+        Boolean(
+          el.closest?.(
+            '[data-testid="chatQuestion"], [data-content="user-message"], [data-testid="user-message"], [data-author="user"], [data-message-author-role="user"], [class*="UserMessage"], [class*="user-message"], [class*="userMessage"]'
+          )
+        );
+
+      const selectors = [
+        '[data-testid="copilot-message-reply-div"]',
+        '[data-testid="copilot-message-div"]',
+        '[data-testid="markdown-reply"]',
+        '[data-content="ai-message"]',
+        '[data-testid="ai-message"]',
+        '[data-author="bot"]',
+        '[data-message-author-role="assistant"]',
+        '[class*="ai-message"]',
+        '[class*="aiMessage"]',
+        '[class*="bot-message"]',
+        '[class*="botMessage"]',
+        '[class*="assistant-message"]',
+      ];
+      for (const selector of selectors) {
+        const nodes = [...new Set(document.querySelectorAll(selector))].filter((node) =>
+          !isUserNode(node) &&
+          !node.closest('[class*="think"], [class*="reasoning"], nav, aside, header, form') &&
+          (node.innerText || node.textContent || "").trim()
+        );
+        if (nodes.length) return nodes;
+      }
+
+      // Fallback 1: locate Copilot response turns via message action buttons (Thumbs up/down, Regenerate, Copy)
+      const mainRoot = document.querySelector('main, [role="main"]') || document.body;
+      const actionButtons = [
+        ...mainRoot.querySelectorAll(
+          'button[aria-label*="Like" i], button[aria-label*="Dislike" i], button[aria-label*="Thumbs" i], button[aria-label*="Regenerate" i], button[aria-label*="Retry" i], button[aria-label*="Thích" i], button[aria-label*="Không thích" i], button[aria-label*="Thử lại" i]'
+        ),
+      ].filter((btn) => !btn.closest("#cls-floating-pill, .cls-bar, form, nav, aside"));
+
+      if (actionButtons.length) {
+        const turnRoots = [];
+        for (const btn of actionButtons) {
+          let cur = btn.parentElement;
+          let candidate = null;
+          for (let i = 0; i < 8 && cur && cur !== mainRoot && cur !== document.body; i++) {
+            const text = (cur.innerText || cur.textContent || "").trim();
+            const hasCodeOrProse = Boolean(cur.querySelector("pre, p, ul, ol, code")) || text.length > 0;
+            if (hasCodeOrProse && !isUserNode(cur)) {
+              candidate = cur;
+            }
+            // Stop before ascending into a container holding multiple turns
+            if (
+              cur.parentElement &&
+              cur.parentElement.querySelectorAll(
+                'button[aria-label*="Like" i], button[aria-label*="Thumbs" i], button[aria-label*="Regenerate" i], button[aria-label*="Thích" i]'
+              ).length > 1
+            ) {
+              break;
+            }
+            cur = cur.parentElement;
+          }
+          if (candidate) turnRoots.push(candidate);
+        }
+        const uniqueTurns = [...new Set(turnRoots)];
+        if (uniqueTurns.length) return uniqueTurns;
+      }
+
+      // Fallback 2: locate message containers holding attached shell blocks inside <main>
+      const attachedPres = [...mainRoot.querySelectorAll('[data-cls-attached="1"]')].filter(
+        (el) => !isUserNode(el)
+      );
+      if (attachedPres.length) {
+        const blocks = attachedPres.map((pre) => {
+          let cur = pre.parentElement;
+          for (let i = 0; i < 6 && cur && cur !== mainRoot && cur !== document.body; i++) {
+            if (cur.parentElement && cur.parentElement.children.length > 1) return cur;
+            cur = cur.parentElement;
+          }
+          return pre.parentElement || pre;
+        });
+        return [...new Set(blocks)];
+      }
+
       return [];
     }
 
@@ -1525,12 +1905,12 @@ ls -la
     return attached.filter((el) => {
       if (
         el.classList.contains("cls-output") ||
-        el.closest(".cls-output, .cls-bar, #cls-floating-pill, .cls-output-wrapper, .ds-think-content")
+        el.closest(".cls-output, .cls-bar, #cls-floating-pill, .cls-output-wrapper, .ds-think-content, [class*='think-content'], [class*='thinking-content'], [class*='reasoning-content']")
       )
         return false;
       const codeEl = getCodeElement(el);
       if (!codeEl) return false;
-      const codeText = codeEl.textContent || "";
+      const codeText = extractCodeText(el, codeEl);
       if (isManualInstructionBlock(codeText)) return false;
 
       const lang = detectLang(el, codeEl);
@@ -1571,7 +1951,7 @@ ls -la
     autoRunProcessing = true;
     try {
       const nodes = message.querySelectorAll(
-        '[data-code-block-source="true"], pre:not(.cls-output), .cm-editor'
+        '[data-code-block-source="true"], .scriptor-component-code-block, .scriptor-codeblock-virtualized, pre:not(.cls-output), .cm-editor, .monaco-editor'
       );
       for (const node of nodes) attachToPre(node, false);
 
@@ -1615,7 +1995,7 @@ ls -la
         return;
       }
 
-      const cmdText = (codeEl.textContent || "").trim();
+      const cmdText = extractCodeText(preEl, codeEl).trim();
       const tier = classifyCommandTier(cmdText);
       const mode = getEffectivePermissionMode();
 
@@ -1659,7 +2039,7 @@ ls -la
 
   function scanAndMaybeAutoRun(isInitialScan = false) {
     const pres = document.querySelectorAll(
-      '[data-code-block-source="true"], pre:not(.cls-output), .cm-editor'
+      '[data-code-block-source="true"], .scriptor-component-code-block, .scriptor-codeblock-virtualized, pre:not(.cls-output), .cm-editor, .monaco-editor'
     );
 
     for (const preEl of pres) {
@@ -1818,7 +2198,7 @@ ls -la
     }
     const tokens = Math.ceil(n / 4);
     ctxStatsEl.textContent = `Ctx ~${tokens}t`;
-    ctxStatsEl.title = `Extension gửi đi ~${n} ký tự (~${tokens} tokens). Không gồm lịch sử phía server ChatGPT/Gemini.`;
+    ctxStatsEl.title = `Extension gửi đi ~${n} ký tự (~${tokens} tokens). Không gồm lịch sử phía server ${PLATFORM_LABEL}.`;
     ctxStatsEl.style.display = "";
   }
 
@@ -1910,7 +2290,7 @@ ls -la
     ctxStatsEl = document.createElement("span");
     ctxStatsEl.className = "cls-status";
     ctxStatsEl.style.display = "none";
-    ctxStatsEl.title = "Dung lượng cục bộ extension gửi đi (Prompt/Result), KHÔNG gồm lịch sử phía server ChatGPT/Gemini";
+    ctxStatsEl.title = `Dung lượng cục bộ extension gửi đi (Prompt/Result), KHÔNG gồm lịch sử phía server ${PLATFORM_LABEL}`;
 
     stopAllBtn = document.createElement("button");
     stopAllBtn.type = "button";

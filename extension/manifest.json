@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "ChatGPT + Gemini + DeepSeek Local Shell",
-  "version": "1.4.0",
-  "description": "Run shell-exec code blocks from ChatGPT, Gemini, and DeepSeek on your local machine.",
+  "name": "ChatGPT + Gemini + DeepSeek + Qwen + Copilot Local Shell",
+  "version": "1.6.0",
+  "description": "Run shell-exec code blocks from ChatGPT, Gemini, DeepSeek, Qwen, and Copilot on your local machine.",
   "permissions": [
     "storage"
   ],
@@ -21,7 +21,7 @@
   },
   "action": {
     "default_popup": "popup.html",
-    "default_title": "ChatGPT + Gemini + DeepSeek Local Shell",
+    "default_title": "ChatGPT + Gemini + DeepSeek + Qwen + Copilot Local Shell",
     "default_icon": {
       "16": "icons/icon16.png",
       "32": "icons/icon32.png"
@@ -32,7 +32,10 @@
       "matches": [
         "https://chatgpt.com/*",
         "https://gemini.google.com/*",
-        "https://chat.deepseek.com/*"
+        "https://chat.deepseek.com/*",
+        "https://chat.qwen.ai/*",
+        "https://copilot.com/*",
+        "https://copilot.microsoft.com/*"
       ],
       "js": [
         "content.js"
