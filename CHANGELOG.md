@@ -5,6 +5,10 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+_(no unreleased changes yet)_
+
 ## [1.6.1] - 2026-11-30
 
 ### Fixed
@@ -13,10 +17,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [1.6.0] - 2026-11-30
 
-Major updates to the Chrome extension.
-- Enhanced `content.js` with significant new features and improvements (500+ lines added).
-- Updated `manifest.json` and `popup.html` to support new extension capabilities.
-- Minor adjustments to `server.ts`, `server.test.ts`, and documentation (`AGENTS.md`, `README.md`).
+### Added
+- **Microsoft Copilot support** (`https://copilot.com/chat/` & `https://copilot.microsoft.com/`): content script, permission tiers, step counter, Undo, and Session Handover now work on Copilot alongside ChatGPT, Gemini, DeepSeek, and Qwen.
+  - Platform detection (`copilot.com` / `copilot.microsoft.com`) + `copilot:<chat-id>` session ID from `/chat/<id>` URLs.
+  - Composer selectors: `textarea#userInput`, `textarea[data-testid="composer-input"]`, `div[contenteditable="true"][role="textbox"]`.
+  - Send selectors: `button[data-testid="submit-button"]`, `button[data-testid="send-button"]`, `button[aria-label*="Submit|Send|Gửi"]`, plus rightmost icon-only composer fallback.
+  - Streaming detection: `button[data-testid*="stop"]`, `button[aria-label*="Stop|Dừng|Ngừng"]`, `aria-busy="true"`, and composer stop-square detection.
+  - Assistant message extraction (`[data-content="ai-message"]`, `[data-testid="ai-message"]`, `[data-author="bot"]`) and code-block language header parsing.
+
+### Changed
+- Bumped `VERSION` (server), `package.json`, `extension/manifest.json`, `extension/popup.html` to `1.6.0`.
+- Extension name/description/default_title and README/AGENTS updated to include Copilot.
+
+## [1.5.0] - 2026-11-30
+
+### Added
+- **Qwen Chat support** (`https://chat.qwen.ai`): content script, permission tiers, step counter, Undo, and Session Handover now work on Qwen Chat alongside ChatGPT, Gemini, and DeepSeek.
+  - Platform detection + `qwen:<chat-uuid>` session ID from `/c/<uuid>` URLs.
+  - Composer selectors: `textarea.message-input-textarea`, `#chat-input`.
+  - Send selectors: `#send-message-button`, `.message-input-right-button-send`.
+  - Streaming detection: `i.icon-StopIcon`, `button.stop-button`, `aria-label*="Stop|Dừng|停止"`.
+  - Assistant message extraction from Qwen DOM; code-block language header parsing.
+
+### Changed
+- Bumped `VERSION` (server), `package.json`, `extension/manifest.json`, `extension/popup.html` to `1.5.0`.
+- Extension name/description/default_title and README/AGENTS updated to include Qwen.
+
+### Fixed
+- `buildDirectoryTree` now skips `.cls-logs/` (runtime log dir) so it no longer crowds out project files in `/context` output.
 
 ## [1.4.0] - 2026-11-30
 
@@ -68,39 +96,8 @@ HTTP server, enabling agentic terminal workflows with strict guardrails.
 ### Tests
 - 19 integration tests covering auth, CORS, session persistence, `cls-file` operations, post-edit diagnostics, output truncation, turn checkpoint/rollback, and Context Manager endpoints.
 
-## [1.5.0] - 2026-11-30
-
-### Added
-- **Qwen Chat support** (`https://chat.qwen.ai`): content script, permission tiers, step counter, Undo, and Session Handover now work on Qwen Chat alongside ChatGPT, Gemini, and DeepSeek.
-  - Platform detection + `qwen:<chat-uuid>` session ID from `/c/<uuid>` URLs.
-  - Composer selectors: `textarea.message-input-textarea`, `#chat-input`.
-  - Send selectors: `#send-message-button`, `.message-input-right-button-send`.
-  - Streaming detection: `i.icon-StopIcon`, `button.stop-button`, `aria-label*="Stop|Dừng|停止"`.
-  - Assistant message extraction from Qwen DOM; code-block language header parsing.
-
-### Changed
-- Bumped `VERSION` (server), `package.json`, `extension/manifest.json`, `extension/popup.html` to `1.5.0`.
-- Extension name/description/default_title and README/AGENTS updated to include Qwen.
-
-### Fixed
-- `buildDirectoryTree` now skips `.cls-logs/` (runtime log dir) so it no longer crowds out project files in `/context` output.
-
-## [1.6.0] - 2026-11-30
-
-### Added
-- **Microsoft Copilot support** (`https://copilot.com/chat/` & `https://copilot.microsoft.com/`): content script, permission tiers, step counter, Undo, and Session Handover now work on Copilot alongside ChatGPT, Gemini, DeepSeek, and Qwen.
-  - Platform detection (`copilot.com` / `copilot.microsoft.com`) + `copilot:<chat-id>` session ID from `/chat/<id>` URLs.
-  - Composer selectors: `textarea#userInput`, `textarea[data-testid="composer-input"]`, `div[contenteditable="true"][role="textbox"]`.
-  - Send selectors: `button[data-testid="submit-button"]`, `button[data-testid="send-button"]`, `button[aria-label*="Submit|Send|Gửi"]`, plus rightmost icon-only composer fallback.
-  - Streaming detection: `button[data-testid*="stop"]`, `button[aria-label*="Stop|Dừng|Ngừng"]`, `aria-busy="true"`, and composer stop-square detection.
-  - Assistant message extraction (`[data-content="ai-message"]`, `[data-testid="ai-message"]`, `[data-author="bot"]`) and code-block language header parsing.
-
-### Changed
-- Bumped `VERSION` (server), `package.json`, `extension/manifest.json`, `extension/popup.html` to `1.6.0`.
-- Extension name/description/default_title and README/AGENTS updated to include Copilot.
-
-## [Unreleased]
-
-_(no unreleased changes yet)_
-
-[1.4.0]: https://github.com/trinhxuanquang/chatgpt-local-shell/releases/tag/v1.4.0
+[Unreleased]: https://github.com/xq202/chatgpt-local-shell/compare/v1.6.1...HEAD
+[1.6.1]: https://github.com/xq202/chatgpt-local-shell/compare/v1.6.0...v1.6.1
+[1.6.0]: https://github.com/xq202/chatgpt-local-shell/compare/v1.5.0...v1.6.0
+[1.5.0]: https://github.com/xq202/chatgpt-local-shell/compare/v1.4.0...v1.5.0
+[1.4.0]: https://github.com/xq202/chatgpt-local-shell/releases/tag/v1.4.0
