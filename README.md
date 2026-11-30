@@ -28,7 +28,7 @@
   - **3 mức ngữ cảnh (`level`)**: `lite` (chỉ L0 + Git status + Handover), `balanced` (mặc định — thêm cây thư mục depth 2 + docs ≤2.500 ký tự), `deep` (cây depth 3 + docs ≤4.000 ký tự + `git diff --stat` + file vừa sửa). Đặt trong popup hoặc truyền `?level=` khi gọi `GET /context`.
   - **3 chế độ nén output (`outputMode`)**: `compact` (1.500 ký tự), `standard` (32.000 — mặc định), `full` (120.000). Phần vượt ngưỡng được lưu đầy đủ vào `.cls-logs/<executionId>.stdout.log` kèm gợi ý `cls-file read`.
   - **Session Handover (`POST /handover`)**: Nút **`Handover`** trên thanh nổi mở popover nhập nhanh `Task` / `Next steps`; Runner tự tổng hợp Git branch/status/diff, file đã sửa trong phiên (từ `journal.jsonl`) và 8 lệnh gần nhất để sinh `handoverPrompt`, ghi `.cls-handover.json` và tự copy vào clipboard kèm số token ước lượng — sẵn sàng dán sang cuộc trò chuyện mới.
-  - **Context Stats**: Nhãn `Ctx ~Nt` trên thanh nổi hiển thị minh bạch số ký tự/token mà extension vừa gửi đi (không bao gồm lịch sử phía server ChatGPT/Gemini).
+  - **Context Stats**: Nhãn `Ctx ~Xk` (mặc định `Ctx 0k`) trên thanh nổi hiển thị ước tính tổng số `k` tokens của toàn bộ đoạn chat hiện tại và cập nhật theo thời gian thực.
 - **Thanh Điều Khiển Nổi (Draggable Floating Pill)**:
   - Hiển thị trạng thái kết nối Online/Offline, bộ chọn thư mục dự án (`CWD`), bộ chọn chế độ quyền (`Read-Only` / `Auto-Edit` / `Full-Auto`), bộ đếm `Step X/Max`, nút `Stop (N)` khi có lệnh đang chạy, nút `Undo (N)`, `Handover`, Copy Prompt + Context và mở Web Dashboard.
 - **Hỗ Trợ Đa Ngôn Ngữ Block**: Nhận diện `shell-exec`, `bash`, `sh`, `zsh`, `shell`, `terminal`, `console`.

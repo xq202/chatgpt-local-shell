@@ -504,8 +504,8 @@ ls -la
   const pendingAutoMessages = new Set();
   let autoRunTimer = null;
   let autoRunProcessing = false;
-  const AUTO_RUN_SETTLE_MS = 1200;
-  const AUTO_RUN_RECHECK_MS = 500;
+  const AUTO_RUN_SETTLE_MS = 650;
+  const AUTO_RUN_RECHECK_MS = 350;
 
   async function loadConfig() {
     const stored = await chrome.storage.local.get(DEFAULT_CONFIG);
@@ -605,14 +605,8 @@ ls -la
     if (PLATFORM === "gemini") {
       const responses = [...document.querySelectorAll("model-response")];
       const latest = responses[responses.length - 1];
-      if (latest) {
-        if (latest.getAttribute("aria-busy") === "true" && isVisible(latest)) {
-          return true;
-        }
-        const busyChild = latest.querySelector('[aria-busy="true"], .loading, mat-progress-spinner');
-        if (busyChild && isVisible(busyChild)) {
-          return true;
-        }
+      if (latest && latest.getAttribute("aria-busy") === "true" && isVisible(latest)) {
+        return true;
       }
     } else if (PLATFORM === "deepseek" || PLATFORM === "qwen" || PLATFORM === "copilot") {
       const editorSel = PLATFORM === "deepseek"
@@ -890,13 +884,14 @@ ls -la
 
     const editorSelector = PLATFORM === "gemini"
       ? [
+          "rich-textarea div.ql-editor[contenteditable='true']",
           "div.ql-editor[contenteditable='true']",
           "rich-textarea [contenteditable='true']",
-          '[aria-label="Enter a prompt here"]',
-          '[aria-label*="Nhập câu lệnh" i]',
-          '[aria-label*="Hỏi Gemini" i]',
+          '[aria-label="Enter a prompt here"][contenteditable="true"]',
+          '[aria-label*="Nhập câu lệnh" i][contenteditable="true"]',
+          '[aria-label*="Hỏi Gemini" i][contenteditable="true"]',
           '[contenteditable="true"][role="textbox"]',
-          "textarea",
+          "textarea:not([aria-hidden='true'])",
         ].join(", ")
       : PLATFORM === "deepseek"
         ? [
@@ -1022,7 +1017,17 @@ ls -la
       }
 
       if (!normalize(readEditor()).includes("[Local Shell Result]")) {
-        editor.innerText = text;
+        if (PLATFORM === "gemini" && editor.classList.contains("ql-editor")) {
+          editor.innerHTML = "";
+          for (const line of text.split("\n")) {
+            const p = document.createElement("p");
+            if (line) p.textContent = line;
+            else p.appendChild(document.createElement("br"));
+            editor.appendChild(p);
+          }
+        } else {
+          editor.innerText = text;
+        }
         editor.dispatchEvent(new InputEvent("beforeinput", {
           bubbles: true,
           cancelable: true,
@@ -1034,6 +1039,7 @@ ls -la
           inputType: "insertText",
           data: text,
         }));
+        editor.dispatchEvent(new Event("change", { bubbles: true }));
       } else if (PLATFORM === "gemini" || PLATFORM === "qwen") {
         // Ensure framework change detection notices the updated content
         editor.dispatchEvent(new Event("input", { bubbles: true }));
@@ -1966,10 +1972,18 @@ ls -la
       const shellBlocks = getShellExecBlocks(message);
 
       if (shellBlocks.length === 0) {
+        const retries = Number(message.dataset.clsAutoNoShellRetries || 0);
+        if (retries < 2) {
+          message.dataset.clsAutoNoShellRetries = String(retries + 1);
+          pendingAutoMessages.add(message);
+          scheduleAutoRunCheck(AUTO_RUN_RECHECK_MS);
+          return;
+        }
         message.dataset.clsAutoProcessed = "no-shell";
         setAutoStatus("No shell block", "Không nhận diện được block shell-exec.");
         return;
       }
+      delete message.dataset.clsAutoNoShellRetries;
 
       if (shellBlocks.length > 1) {
         message.dataset.clsAutoProcessed = "multiple";
@@ -2189,17 +2203,86 @@ ls -la
     }
   }
 
-  function updateContextStats(chars) {
+  function getConversationChars() {
+    let nodes = [];
+    if (PLATFORM === "gemini") {
+      nodes = [...document.querySelectorAll("user-query, model-response")];
+      if (!nodes.length) {
+        nodes = [...document.querySelectorAll('[data-message-author="user"], [data-message-author="assistant"], message-content')];
+      }
+    } else if (PLATFORM === "deepseek") {
+      nodes = [...document.querySelectorAll(".ds-message")];
+    } else if (PLATFORM === "qwen") {
+      nodes = [...document.querySelectorAll('[class*="user-message"], [class*="UserMessage"], [class*="ai-message"], [class*="aiMessage"], [class*="assistant-message"]')];
+    } else if (PLATFORM === "copilot") {
+      nodes = [...document.querySelectorAll('[data-testid="user-message"], [data-content="user-message"], [data-testid="copilot-message-reply-div"], [data-testid="copilot-message-div"]')];
+    } else {
+      const conversation = document.querySelector('[data-thread-find-target="conversation"]') || document;
+      nodes = [...conversation.querySelectorAll("[data-message-author-role]")];
+      if (!nodes.length) {
+        nodes = [...conversation.querySelectorAll("[data-turn-key], [data-chatgpt-search-unit-key]")];
+      }
+    }
+
+    if (!nodes.length) {
+      const mainRoot = document.querySelector("main") || document.querySelector('[role="main"]');
+      if (mainRoot) {
+        const clone = mainRoot.cloneNode(true);
+        clone.querySelectorAll("form, nav, aside, header, footer, #cls-floating-pill, .cls-code-header").forEach((el) => el.remove());
+        return (clone.innerText || clone.textContent || "").trim().length;
+      }
+      return 0;
+    }
+
+    // Lọc bỏ các node con lồng nhau để tránh đếm trùng lặp ký tự
+    const topNodes = nodes.filter((node) => !nodes.some((other) => other !== node && other.contains(node)));
+    let total = 0;
+    for (const node of topNodes) {
+      total += (node.textContent || "").trim().length;
+    }
+    return total;
+  }
+
+  let lastLocalActivityChars = 0;
+  let lastContextRefreshAt = 0;
+
+  function refreshConversationContextStats(extraChars = 0, force = false) {
+    if (extraChars > 0) {
+      lastLocalActivityChars = extraChars;
+      force = true;
+    }
+    const now = Date.now();
+    if (!force && now - lastContextRefreshAt < 1200) return;
+    lastContextRefreshAt = now;
+
+    const convChars = getConversationChars();
+    const totalChars = convChars > 0 ? convChars : lastLocalActivityChars;
+    updateContextStats(totalChars, convChars > 0);
+  }
+
+  function updateContextStats(chars, isFullConversation = false) {
     if (!ctxStatsEl) return;
     const n = Number(chars) || 0;
-    if (n <= 0) {
-      ctxStatsEl.style.display = "none";
-      return;
+    let nextText = "Ctx 0k";
+    let nextTitle = `Tổng dung lượng đoạn chat trên ${PLATFORM_LABEL}: 0k tokens.`;
+    if (n > 0) {
+      const tokens = Math.ceil(n / 4);
+      const kTokens = Math.max(0.1, Math.round((tokens / 1000) * 10) / 10);
+      const kLabel = `${kTokens.toFixed(1).replace(/\.0$/, "")}k`;
+      nextText = `Ctx ~${kLabel}`;
+      nextTitle = isFullConversation
+        ? `Ước tính toàn bộ đoạn chat hiện tại trên ${PLATFORM_LABEL}: ~${n.toLocaleString()} ký tự (~${kLabel} / ${tokens.toLocaleString()} tokens).`
+        : `Extension vừa xử lý ~${n.toLocaleString()} ký tự (~${kLabel} / ${tokens.toLocaleString()} tokens).`;
     }
-    const tokens = Math.ceil(n / 4);
-    ctxStatsEl.textContent = `Ctx ~${tokens}t`;
-    ctxStatsEl.title = `Extension gửi đi ~${n} ký tự (~${tokens} tokens). Không gồm lịch sử phía server ${PLATFORM_LABEL}.`;
-    ctxStatsEl.style.display = "";
+    if (ctxStatsEl.textContent !== nextText) {
+      ctxStatsEl.textContent = nextText;
+    }
+    if (ctxStatsEl.title !== nextTitle) {
+      ctxStatsEl.title = nextTitle;
+    }
+    if (ctxStatsEl.style.display === "none") {
+      ctxStatsEl.style.display = "";
+    }
   }
 
   function setAutoStatus(state, detail = "") {
@@ -2289,8 +2372,7 @@ ls -la
 
     ctxStatsEl = document.createElement("span");
     ctxStatsEl.className = "cls-status";
-    ctxStatsEl.style.display = "none";
-    ctxStatsEl.title = `Dung lượng cục bộ extension gửi đi (Prompt/Result), KHÔNG gồm lịch sử phía server ${PLATFORM_LABEL}`;
+    refreshConversationContextStats();
 
     stopAllBtn = document.createElement("button");
     stopAllBtn.type = "button";
@@ -2683,14 +2765,39 @@ ls -la
   async function init() {
     await loadConfig();
     createFloatingPill();
+    refreshConversationContextStats();
     scanAndMaybeAutoRun(true);
     checkHealth();
     setInterval(checkHealth, 8000);
 
+    let lastPathname = location.pathname;
     let timer = null;
-    const observer = new MutationObserver(() => {
+    const isExtensionOwnNode = (node) => {
+      const el = node?.nodeType === Node.ELEMENT_NODE ? node : node?.parentElement;
+      return Boolean(el?.closest?.("#cls-floating-pill, .cls-bar, .cls-output-wrapper, .cls-root-popover"));
+    };
+
+    const observer = new MutationObserver((mutations) => {
+      const pathChanged = location.pathname !== lastPathname;
+      if (!pathChanged && mutations.every((m) => isExtensionOwnNode(m.target))) {
+        return;
+      }
+      if (pathChanged) {
+        lastPathname = location.pathname;
+        lastLocalActivityChars = 0;
+        consecutiveAutoRuns = 0;
+        knownAssistantMessages.clear();
+        pendingAutoMessages.clear();
+        clearTimeout(autoRunTimer);
+        autoRunTimer = null;
+        rememberExistingAssistantMessages({ includeStreamingLatest: true });
+        refreshConversationContextStats(0, true);
+      }
       if (timer) clearTimeout(timer);
-      timer = setTimeout(() => scanAndMaybeAutoRun(false), 350);
+      timer = setTimeout(() => {
+        refreshConversationContextStats();
+        scanAndMaybeAutoRun(false);
+      }, 350);
     });
     observer.observe(document.body, {
       childList: true,

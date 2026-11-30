@@ -24,7 +24,7 @@ HTTP server, enabling agentic terminal workflows with strict guardrails.
 - **Tiered context levels** (`lite`, `balanced`, `deep`) for `GET /context` — configurable via popup or `?level=` query parameter.
 - **Output compaction modes** (`compact` 1.500 chars, `standard` 32.000 chars, `full` 120.000 chars) via `outputMode` body field or `X-Output-Mode` header on `POST /exec`; overflow persisted to `.cls-logs/<executionId>.stdout.log`.
 - **Session Handover** (`GET`/`POST /handover`): generate a portable `handoverPrompt` combining Git branch/status/diff, session-edited files (from `journal.jsonl`), and the last 8 commands; persisted to `.cls-handover.json` and auto-copied to clipboard from the floating pill.
-- **Context Stats** (`Ctx ~Nt` badge) on the floating pill for transparency about characters/tokens sent per turn.
+- **Context Stats** (`Ctx ~Xk` badge, defaulting to `Ctx 0k`) on the floating pill showing the estimated cumulative `k` tokens across the active conversation thread in real time.
 
 #### Runner Server (`server.ts`)
 - Web Dashboard served at `/` for live status, configuration, command history, and interactive command testing.
