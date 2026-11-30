@@ -11,15 +11,20 @@
 - **Bảo Vệ Lệnh Nguy Hiểm (Safe Guardrails)**: Tự động chặn các lệnh có nguy cơ phá hủy hệ thống (`rm -rf /`, `mkfs`, fork bombs, v.v.).
 - **Phiên Làm Việc Bền Vững (`Persistent Session`)**:
   - Tự động ghi nhớ thư mục làm việc (`cwd`) theo từng cuộc hội thoại (`X-Session-Id`). Khi AI chạy `cd <project>`, các lượt sau tiếp tục ngay tại thư mục đó.
-- **Tự Động Chạy Phân Tầng (`Auto: RO` / `Auto: FULL` / `Auto: OFF`) & Gửi (`Auto-send`)**:
-  - Mặc định bật **Read-only Auto (`Auto: RO`)**: tự động thực thi các lệnh đọc an toàn (`cls-file read/search/history`, `ls`, `cat`, `rg`, `git status/diff/log`) và gắn nhãn **`Read-only`** / **`Write / Exec`** trên từng code block.
-  - Chỉ tự động chạy code block mới nhất sau khi ChatGPT hoặc Gemini hoàn tất streaming, bảo vệ bản nháp nếu bạn đang gõ dở.
+- **3 Chế Độ Phân Quyền & Giới Hạn Bước Tự Hành (`Step X/Max`)**:
+  - **`Read-Only` (Mặc định):** Chỉ tự động chạy các lệnh đọc/kiểm tra an toàn (`cls-file outline/read/search/history`, `ls`, `cat`, `rg`, `git status/diff/log`) và gắn nhãn **`Read-only`** trên code block.
+  - **`Auto-Edit`:** Cho phép tự động chạy các thao tác sửa file trong dự án (`cls-file patch/multi-patch/replace-lines/write/append`) và lệnh kiểm thử/build cục bộ (`bun test`, `npm test`, `tsc`, `pytest`, `cargo test/check`, `go test`) với nhãn **`Safe Edit / Test`**, trong khi vẫn giữ lại các lệnh shell nguy cơ cao để duyệt thủ công.
+  - **`Full-Auto`:** Tự động thực thi toàn bộ lệnh shell hợp lệ (vẫn chịu sự bảo vệ của Safe Guardrails và Interactive TTY Guard).
+  - **Bộ đếm `Step X/Max`:** Tự động tạm dừng vòng lặp tự hành khi đạt ngưỡng bước liên tiếp (mặc định `10`, có thể đổi nhanh `5 / 10 / 20 / 30` hoặc bấm để reset ngay trên thanh nổi).
+- **Chẩn Đoán Lỗi Tự Động Sau Khi Sửa File (`Post-Edit Diagnostics`)**:
+  - Ngay sau khi `cls-file` ghi hoặc sửa file (`patch`, `multi-patch`, `replace-lines`, `write`, `append`), hệ thống tự động kiểm tra cú pháp **JSON**, **JS/TS/JSX/TSX** (qua `Bun.Transpiler` + `tsc --noEmit`), và **Python** (`py_compile`), đính kèm cảnh báo vào stdout để AI tự sửa lỗi ngay ở lượt kế tiếp.
+- **Turn Checkpoint & Hoàn Tác Nhanh (`Rollback Turn`)**:
+  - Mọi thay đổi file trong cùng một lượt thực thi (`CLS_SESSION_ID` + `CLS_EXECUTION_ID`) được gom nhóm thành Turn Checkpoint.
+  - Nút **`Undo (N)`** tự động xuất hiện trên thanh nổi của Extension khi phiên có file thay đổi, cho phép khôi phục nguyên trạng toàn bộ các file bị sửa hoặc xóa các file mới tạo của lượt gần nhất chỉ với một cú bấm.
 - **Nạp Ngữ Cảnh Dự Án Tự Động (`GET /context`)**:
   - Bấm **Prompt** trên thanh nổi hoặc popup để sao chép System Prompt kèm sẵn `cwd`, trạng thái Git, cây thư mục 2 cấp và nội dung `AGENTS.md` / `README.md`.
 - **Thanh Điều Khiển Nổi (Draggable Floating Pill)**:
-  - Hiển thị trạng thái kết nối Online/Offline với chấm đèn LED.
-  - Có thể kéo thả (drag & drop) đến bất kỳ vị trí nào trên màn hình.
-  - Phím tắt chuyển chế độ `Auto: RO` / `FULL` / `OFF`, Copy Prompt + Context, Mở Web Dashboard.
+  - Hiển thị trạng thái kết nối Online/Offline, bộ chọn chế độ quyền (`Read-Only` / `Auto-Edit` / `Full-Auto`), bộ đếm `Step X/Max`, nút `Undo (N)`, Copy Prompt + Context và mở Web Dashboard.
 - **Hỗ Trợ Đa Ngôn Ngữ Block**: Nhận diện `shell-exec`, `bash`, `sh`, `zsh`, `shell`, `terminal`, `console`.
 - **An Toàn Tuyệt Đối**:
   - Giới hạn thư mục thực thi trong `ALLOWED_ROOT` (mặc định `~/Projects`).
@@ -147,6 +152,8 @@ Runner tự động thêm `scripts/` vào `PATH` khi chạy lệnh, giúp AI đ�
 | `GET` | `/info` | Có | Thông tin hệ điều hành, user, danh sách thư mục con trong `ALLOWED_ROOT` |
 | `GET` | `/context` | Có | Lấy ngữ cảnh dự án (`cwd`, nhánh & trạng thái Git, cây thư mục, `AGENTS.md`/`README.md`) |
 | `GET` / `DELETE` | `/session` | Có | Xem hoặc đặt lại trạng thái thư mục làm việc (`cwd`) của phiên chat |
+| `GET` | `/checkpoint` | Có | Kiểm tra số lượt sửa file (`turnCount`) và danh sách file đã thay đổi trong phiên |
+| `POST` | `/checkpoint/rollback` | Có | Hoàn tác toàn bộ thay đổi của lượt gần nhất (`scope: "last"`) hoặc cả phiên (`scope: "all"`) |
 | `GET` | `/history` | Có | Danh sách các lệnh đã thực thi gần nhất |
 | `POST` | `/exec` | Có | Thực thi lệnh bash (`{ command, cwd?, sessionId?, timeoutMs?, executionId?, force? }`) |
 | `POST` | `/cancel` | Có | Hủy tiến trình đang chạy (`{ executionId }`) |
