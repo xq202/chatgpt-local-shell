@@ -44,7 +44,7 @@ describe("ChatGPT Local Shell Runner Server", () => {
     expect(res.status).toBe(200);
     const data = await res.json();
     expect(data.ok).toBe(true);
-    expect(data.version).toBe("1.6.0");
+    expect(data.version).toBe("1.6.1");
     expect(data.port).toBe(PORT);
   });
 
@@ -132,7 +132,7 @@ describe("ChatGPT Local Shell Runner Server", () => {
     expect(res.status).toBe(200);
     const data = await res.json();
     expect(data.ok).toBe(true);
-    expect(data.version).toBe("1.6.0");
+    expect(data.version).toBe("1.6.1");
     expect(data.platform).toBeDefined();
     expect(Array.isArray(data.subdirs)).toBe(true);
   });

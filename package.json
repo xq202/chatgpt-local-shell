@@ -1,6 +1,6 @@
 {
   "name": "chatgpt-local-shell",
-  "version": "1.6.0",
+  "version": "1.6.1",
   "description": "Bridge ChatGPT, Gemini, DeepSeek, Qwen, and Copilot Web with your local shell for agentic terminal workflows.",
   "private": true,
   "type": "module",

@@ -3,7 +3,7 @@ import * as path from "node:path";
 import * as os from "node:os";
 import * as crypto from "node:crypto";
 
-const VERSION = "1.6.0";
+const VERSION = "1.6.1";
 const HOST = process.env.HOST || "127.0.0.1";
 const PORT = Number(process.env.PORT || 19888);
 

@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.6.1] - 2026-11-30
+
+### Fixed
+- **Extension `MutationObserver` & `Ctx` pill loop**: Replaced `innerText` with `textContent` in `getConversationChars()`, throttled context stats recalculation to 1.2s, skipped redundant DOM writes, and ignored mutations originating from extension UI nodes (`#cls-floating-pill`, `.cls-bar`, `.cls-output-wrapper`, `.cls-root-popover`).
+- **Gemini auto-forward & editor injection**: Lowered auto-run settle/recheck delays (`650ms` / `350ms`), removed `.loading` / `mat-progress-spinner` false-positive stream checks inside `model-response`, added `shell-exec` block detection retries, and improved Quill `.ql-editor` paragraph insertion.
+
 ## [1.6.0] - 2026-11-30
 
 Major updates to the Chrome extension.
