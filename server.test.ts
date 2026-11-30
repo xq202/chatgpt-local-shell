@@ -466,4 +466,111 @@ describe("ChatGPT Local Shell Runner Server", () => {
     expect(data.stdout).toContain(".cls-logs/");
     expect(data.stdout).toContain("cls-file read");
   });
+
+  test("Post-Edit Diagnostics should automatically report JSON/TS syntax errors after write or patch", async () => {
+    const badJsonRel = ".tmp-bad-diag.json";
+    const badJsonAbs = path.join(process.cwd(), badJsonRel);
+    const badTsRel = ".tmp-bad-diag.ts";
+    const badTsAbs = path.join(process.cwd(), badTsRel);
+
+    try {
+      const jsonRes = await fetch(`${BASE_URL}/exec`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${TEST_TOKEN}`,
+        },
+        body: JSON.stringify({
+          command: `cls-file write ${badJsonRel} <<'EOF'\n{"broken": }\nEOF`,
+        }),
+      });
+      const jsonData = await jsonRes.json();
+      expect(jsonData.ok).toBe(true);
+      expect(jsonData.stdout).toContain("[Post-Edit Diagnostics]");
+      expect(jsonData.stdout).toContain("[JSON Syntax]");
+
+      const tsRes = await fetch(`${BASE_URL}/exec`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${TEST_TOKEN}`,
+        },
+        body: JSON.stringify({
+          command: `cls-file write ${badTsRel} <<'EOF'\nconst count: number = "not-a-number";\nEOF`,
+        }),
+      });
+      const tsData = await tsRes.json();
+      expect(tsData.ok).toBe(true);
+      expect(tsData.stdout).toContain("[Post-Edit Diagnostics]");
+      expect(tsData.stdout).toContain("TS2322");
+    } finally {
+      if (fs.existsSync(badJsonAbs)) fs.unlinkSync(badJsonAbs);
+      if (fs.existsSync(badTsAbs)) fs.unlinkSync(badTsAbs);
+    }
+  });
+
+  test("Turn Checkpoint & Rollback should revert multi-file changes from a session turn", async () => {
+    const testSessionId = `test-turn-session-${Date.now()}`;
+    const file1Rel = ".tmp-turn-1.txt";
+    const file2Rel = ".tmp-turn-2.txt";
+    const file1Abs = path.join(process.cwd(), file1Rel);
+    const file2Abs = path.join(process.cwd(), file2Rel);
+
+    fs.writeFileSync(file1Abs, "original-1\n", "utf-8");
+
+    try {
+      const patchRes = await fetch(`${BASE_URL}/exec`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${TEST_TOKEN}`,
+          "X-Session-Id": testSessionId,
+        },
+        body: JSON.stringify({
+          sessionId: testSessionId,
+          command: [
+            `cls-file patch ${file1Rel} <<'EOF'`,
+            "<<<<<<< SEARCH",
+            "original-1",
+            "=======",
+            "modified-1",
+            ">>>>>>> REPLACE",
+            "EOF",
+            `cls-file write ${file2Rel} <<'EOF'`,
+            "newly-created-2",
+            "EOF",
+          ].join("\n"),
+        }),
+      });
+      const patchData = await patchRes.json();
+      expect(patchData.ok).toBe(true);
+      expect(fs.readFileSync(file1Abs, "utf-8")).toBe("modified-1\n");
+      expect(fs.existsSync(file2Abs)).toBe(true);
+
+      const cpRes = await fetch(`${BASE_URL}/checkpoint?sessionId=${encodeURIComponent(testSessionId)}`, {
+        headers: { Authorization: `Bearer ${TEST_TOKEN}` },
+      });
+      const cpData = await cpRes.json();
+      expect(cpData.ok).toBe(true);
+      expect(cpData.turnCount).toBe(1);
+      expect(cpData.fileCount).toBe(2);
+
+      const rbRes = await fetch(`${BASE_URL}/checkpoint/rollback`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${TEST_TOKEN}`,
+        },
+        body: JSON.stringify({ sessionId: testSessionId, scope: "last" }),
+      });
+      const rbData = await rbRes.json();
+      expect(rbData.ok).toBe(true);
+      expect(rbData.revertedCount).toBe(2);
+      expect(fs.readFileSync(file1Abs, "utf-8")).toBe("original-1\n");
+      expect(fs.existsSync(file2Abs)).toBe(false);
+    } finally {
+      if (fs.existsSync(file1Abs)) fs.unlinkSync(file1Abs);
+      if (fs.existsSync(file2Abs)) fs.unlinkSync(file2Abs);
+    }
+  });
 });

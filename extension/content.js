@@ -54,9 +54,11 @@ Quy tắc:
   let pillDot = null;
   let modeSelectEl = null;
   let stepBudgetBtn = null;
+  let rollbackBtn = null;
   let stopAllBtn = null;
   let autoStatusEl = null;
   let consecutiveAutoRuns = 0;
+  let checkpointInfo = { turnCount: 0, fileCount: 0 };
   let lastAutoStatus = "";
   let pendingSessionReset = false;
 
@@ -1135,6 +1137,7 @@ Quy tắc:
         return true;
       }
 
+      refreshCheckpointStatus();
       const forwardResult = await insertTextAndSend(replyText);
       if (!forwardResult.ok) {
         headerInfo.textContent += " · Forward failed";
@@ -1572,6 +1575,15 @@ Quy tắc:
       stepBudgetBtn.className = consecutiveAutoRuns >= maxRuns ? "cls-pill-btn danger" : "cls-pill-btn";
       stepBudgetBtn.title = `Giới hạn bước tự hành liên tiếp: ${consecutiveAutoRuns}/${maxRuns}. Bấm để đổi ngưỡng (${STEP_BUDGET_PRESETS.join("/")}) hoặc reset bộ đếm.`;
     }
+    if (rollbackBtn) {
+      if (checkpointInfo.turnCount > 0) {
+        rollbackBtn.style.display = "inline-flex";
+        rollbackBtn.textContent = `Undo (${checkpointInfo.turnCount})`;
+        rollbackBtn.title = `Hoàn tác lượt sửa file gần nhất (${checkpointInfo.turnCount} turn, ${checkpointInfo.fileCount} file đã thay đổi trong phiên này)`;
+      } else {
+        rollbackBtn.style.display = "none";
+      }
+    }
     if (autoStatusEl && !lastAutoStatus) {
       autoStatusEl.textContent = mode === "off" ? "Manual" : "Ready";
     }
@@ -1588,6 +1600,64 @@ Quy tắc:
     }
   }
 
+  async function refreshCheckpointStatus() {
+    if (!config.token || !isOnline) return;
+    try {
+      const baseUrl = (config.serverUrl || DEFAULT_CONFIG.serverUrl).replace(/\/$/, "");
+      const sessionId = getSessionId();
+      if (!sessionId) return;
+      const res = await bgFetch(`${baseUrl}/checkpoint?sessionId=${encodeURIComponent(sessionId)}`, {
+        method: "GET",
+        headers: {
+          Authorization: `Bearer ${config.token}`,
+          "X-Session-Id": sessionId,
+        },
+      });
+      if (res.ok && res.data?.ok) {
+        checkpointInfo = {
+          turnCount: Number(res.data.turnCount) || 0,
+          fileCount: Number(res.data.fileCount) || 0,
+        };
+        updatePillUI();
+      }
+    } catch {}
+  }
+
+  async function triggerTurnRollback() {
+    if (!config.token || checkpointInfo.turnCount <= 0) return;
+    const sessionId = getSessionId();
+    const baseUrl = (config.serverUrl || DEFAULT_CONFIG.serverUrl).replace(/\/$/, "");
+    if (rollbackBtn) {
+      rollbackBtn.disabled = true;
+      rollbackBtn.textContent = "Undoing...";
+    }
+    try {
+      const res = await bgFetch(`${baseUrl}/checkpoint/rollback`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${config.token}`,
+          "X-Session-Id": sessionId,
+        },
+        body: JSON.stringify({ sessionId, scope: "last" }),
+      });
+      if (res.ok && res.data?.ok) {
+        const files = (res.data.revertedFiles || []).join(", ");
+        setAutoStatus("Rolled back", `Đã hoàn tác: ${files || "0 file"}`);
+        await refreshCheckpointStatus();
+      } else {
+        setAutoStatus("Undo failed", res.data?.error || "Không thể hoàn tác");
+      }
+    } catch (err) {
+      setAutoStatus("Undo failed", err?.message || "Lỗi kết nối");
+    } finally {
+      if (rollbackBtn) {
+        rollbackBtn.disabled = false;
+      }
+      updatePillUI();
+    }
+  }
+
   async function checkHealth() {
     try {
       const baseUrl = (config.serverUrl || DEFAULT_CONFIG.serverUrl).replace(/\/$/, "");
@@ -1597,6 +1667,9 @@ Quy tắc:
       isOnline = false;
     }
     updatePillUI();
+    if (isOnline) {
+      refreshCheckpointStatus();
+    }
   }
 
   function makeDraggable(el) {
@@ -1743,8 +1816,19 @@ Quy tắc:
     pill.appendChild(label);
     pill.appendChild(autoStatusEl);
     pill.appendChild(stopAllBtn);
+    rollbackBtn = document.createElement("button");
+    rollbackBtn.type = "button";
+    rollbackBtn.className = "cls-pill-btn";
+    rollbackBtn.style.display = "none";
+    rollbackBtn.addEventListener("click", () => triggerTurnRollback());
+
+    pill.appendChild(pillDot);
+    pill.appendChild(label);
+    pill.appendChild(autoStatusEl);
+    pill.appendChild(stopAllBtn);
     pill.appendChild(modeSelectEl);
     pill.appendChild(stepBudgetBtn);
+    pill.appendChild(rollbackBtn);
     pill.appendChild(copyBtn);
     pill.appendChild(dashBtn);
     document.body.appendChild(pill);

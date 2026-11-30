@@ -67,22 +67,55 @@ function getBackupDirForFile(filePath: string): string {
   return path.join(BACKUP_ROOT, safeSlug);
 }
 
+function recordTurnCheckpointEntry(entry: {
+  snapshotId: string;
+  targetPath: string;
+  existed: boolean;
+  operation: string;
+  timestamp: string;
+}): void {
+  const sessionId = (process.env.CLS_SESSION_ID || "").trim();
+  const executionId = (process.env.CLS_EXECUTION_ID || "").trim();
+  if (!sessionId) return;
+
+  try {
+    const safeSessionSlug = sessionId.replace(/[^a-zA-Z0-9._:-]/g, "_").slice(0, 128);
+    const turnDir = path.join(BACKUP_ROOT, "_turns", safeSessionSlug);
+    fs.mkdirSync(turnDir, { recursive: true });
+    const logFile = path.join(turnDir, "journal.jsonl");
+    const record = {
+      sessionId,
+      executionId: executionId || `exec-${Date.now()}`,
+      ...entry,
+    };
+    fs.appendFileSync(logFile, JSON.stringify(record) + "\n", "utf-8");
+  } catch {}
+}
+
 function saveSnapshot(filePath: string, operation: string): string {
   const dir = getBackupDirForFile(filePath);
   fs.mkdirSync(dir, { recursive: true });
-  const id = `${Date.now()}-${process.pid}`;
+  const id = `${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 6)}`;
   const existed = fs.existsSync(filePath);
+  const timestamp = new Date().toISOString();
   const meta: BackupMeta = {
     id,
     targetPath: filePath,
     existed,
-    timestamp: new Date().toISOString(),
+    timestamp,
     operation,
   };
   fs.writeFileSync(path.join(dir, `${id}.meta.json`), JSON.stringify(meta, null, 2), "utf-8");
   if (existed) {
     fs.copyFileSync(filePath, path.join(dir, `${id}.bak`));
   }
+  recordTurnCheckpointEntry({
+    snapshotId: id,
+    targetPath: filePath,
+    existed,
+    operation,
+    timestamp,
+  });
 
   // Prune older snapshots beyond MAX_BACKUPS_PER_FILE
   try {
@@ -200,6 +233,126 @@ function atomicWrite(filePath: string, content: string): void {
     try { fs.chmodSync(tmp, mode); } catch {}
   }
   fs.renameSync(tmp, filePath);
+}
+
+function findNearestTsConfig(startDir: string): string | null {
+  let current = startDir;
+  while (current && current.startsWith(ALLOWED_ROOT)) {
+    const candidate = path.join(current, "tsconfig.json");
+    if (fs.existsSync(candidate)) return candidate;
+    if (current === ALLOWED_ROOT) break;
+    const parent = path.dirname(current);
+    if (parent === current) break;
+    current = parent;
+  }
+  return null;
+}
+
+function runPostEditDiagnostics(filePaths: string[]): void {
+  if (process.env.CLS_NO_DIAG === "1" || filePaths.length === 0) return;
+
+  const uniquePaths = [...new Set(filePaths)];
+  const issues: string[] = [];
+
+  for (const fp of uniquePaths) {
+    const rel = path.relative(process.cwd(), fp) || fp;
+    const ext = path.extname(fp).toLowerCase();
+
+    // 1. JSON syntax check
+    if (ext === ".json") {
+      try {
+        JSON.parse(fs.readFileSync(fp, "utf-8"));
+      } catch (err: any) {
+        issues.push(`[JSON Syntax] ${rel}: ${err?.message || err}`);
+      }
+      continue;
+    }
+
+    // 2. Fast single-file syntax check via Bun.Transpiler for JS/TS/JSX/TSX
+    if ([".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"].includes(ext)) {
+      try {
+        const rawExt = ext.replace(".", "");
+        const loader = rawExt === "ts" || rawExt === "tsx" || rawExt === "jsx" ? rawExt : "js";
+        const transpiler = new Bun.Transpiler({ loader });
+        transpiler.transformSync(fs.readFileSync(fp, "utf-8"));
+      } catch (err: any) {
+        const msg = String(err?.message || err).trim();
+        issues.push(`[Syntax Error] ${rel}:\n${msg}`);
+      }
+      continue;
+    }
+
+    // 3. Python syntax check if python3 exists
+    if (ext === ".py") {
+      const pyCheck = Bun.spawnSync(["python3", "-m", "py_compile", fp], { stderr: "pipe" });
+      if (pyCheck.exitCode !== 0) {
+        const errText = new TextDecoder().decode(pyCheck.stderr).trim();
+        issues.push(`[Python Syntax] ${rel}:\n${errText}`);
+      }
+    }
+  }
+
+  // 4. Project-level TypeScript typecheck if any TS/TSX file was edited inside a tsconfig project
+  const tsFiles = uniquePaths.filter((fp) => [".ts", ".tsx"].includes(path.extname(fp).toLowerCase()));
+  if (tsFiles.length > 0) {
+    const tsconfig = findNearestTsConfig(path.dirname(tsFiles[0]));
+    if (tsconfig) {
+      const projectDir = path.dirname(tsconfig);
+      const localTsc = path.join(projectDir, "node_modules", ".bin", process.platform === "win32" ? "tsc.cmd" : "tsc");
+      const tscBin = fs.existsSync(localTsc) ? localTsc : Bun.which("tsc");
+      if (tscBin) {
+        // Check project tsconfig first; if an edited file is outside tsconfig, check it with ESNext target/module flags
+        const commands: string[][] = [
+          [tscBin, "--noEmit", "--pretty", "false", "-p", tsconfig],
+          [
+            tscBin,
+            "--noEmit",
+            "--pretty",
+            "false",
+            "--target",
+            "esnext",
+            "--module",
+            "esnext",
+            "--moduleResolution",
+            "bundler",
+            "--allowImportingTsExtensions",
+            "--skipLibCheck",
+            ...tsFiles,
+          ],
+        ];
+        const diagLines: string[] = [];
+        for (const cmdArgs of commands) {
+          const tscRes = Bun.spawnSync(cmdArgs, {
+            cwd: projectDir,
+            stdout: "pipe",
+            stderr: "pipe",
+          });
+          if (tscRes.exitCode !== 0) {
+            const combined = (
+              new TextDecoder().decode(tscRes.stdout) +
+              "\n" +
+              new TextDecoder().decode(tscRes.stderr)
+            ).trim();
+            for (const line of combined.split("\n")) {
+              const trimmed = line.trim();
+              if (trimmed && !diagLines.includes(trimmed)) {
+                diagLines.push(trimmed);
+              }
+            }
+          }
+        }
+        if (diagLines.length > 0) {
+          const preview = diagLines.slice(0, 15).join("\n");
+          const suffix = diagLines.length > 15 ? `\n... (+${diagLines.length - 15} more TypeScript diagnostic line(s))` : "";
+          issues.push(`[TypeScript Diagnostics]\n${preview}${suffix}`);
+        }
+      }
+    }
+  }
+
+  if (issues.length > 0) {
+    console.log(`\n⚠️ [Post-Edit Diagnostics] Found ${issues.length} issue(s):\n${issues.join("\n\n")}`);
+  }
 }
 
 async function readStdin(): Promise<string> {
@@ -360,6 +513,7 @@ async function cmdPatch(args: string[]): Promise<void> {
   saveSnapshot(filePath, "patch");
   atomicWrite(filePath, output);
   console.log(`Patched ${path.relative(process.cwd(), filePath) || fileArg}: ${summary.join("; ")}`);
+  runPostEditDiagnostics([filePath]);
 }
 
 async function cmdReplaceLines(args: string[]): Promise<void> {
@@ -401,6 +555,7 @@ async function cmdReplaceLines(args: string[]): Promise<void> {
   console.log(
     `Replaced lines ${start}-${end} in ${path.relative(process.cwd(), filePath) || fileArg} with ${replacementLines.length} line(s) (total now ${lines.length}).`
   );
+  runPostEditDiagnostics([filePath]);
 }
 
 async function cmdWrite(args: string[], append = false): Promise<void> {
@@ -424,6 +579,7 @@ async function cmdWrite(args: string[], append = false): Promise<void> {
   console.log(
     `${append ? "Appended" : "Wrote"} ${lineCount} line(s) (${Buffer.byteLength(stdinText, "utf-8")} bytes) to ${path.relative(process.cwd(), filePath) || fileArg}`
   );
+  runPostEditDiagnostics([filePath]);
 }
 
 const SKIP_DIRS = new Set([".git", "node_modules", ".next", "dist", "build", ".bun", "archive", ".cls-backups"]);
@@ -725,6 +881,7 @@ async function cmdMultiPatch(args: string[]): Promise<void> {
     atomicWrite(item.filePath, item.output);
     console.log(`Patched ${path.relative(process.cwd(), item.filePath) || item.fileArg}: ${item.summary.join(", ")}`);
   }
+  runPostEditDiagnostics(planned.map((p) => p.filePath));
 }
 
 function printHelp(): void {

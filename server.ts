@@ -1070,6 +1070,174 @@ Bun.serve({
       return Response.json({ ok: true, ...ctx }, { headers });
     }
 
+    // Turn Checkpoint inspection & rollback
+    if (url.pathname === "/checkpoint" || url.pathname === "/checkpoint/rollback") {
+      const sessionId = sanitizeSessionId(
+        url.searchParams.get("sessionId") || req.headers.get("x-session-id")
+      );
+
+      if (req.method === "GET" && url.pathname === "/checkpoint") {
+        if (!sessionId) {
+          return Response.json({ ok: false, error: "Missing sessionId" }, { status: 400, headers });
+        }
+        const safeSlug = sessionId.replace(/[^a-zA-Z0-9._:-]/g, "_").slice(0, 128);
+        const journalPath = path.join(ALLOWED_ROOT, ".cls-backups", "_turns", safeSlug, "journal.jsonl");
+        if (!fs.existsSync(journalPath)) {
+          return Response.json({ ok: true, sessionId, turnCount: 0, fileCount: 0, latestTurn: null }, { headers });
+        }
+        const lines = fs
+          .readFileSync(journalPath, "utf-8")
+          .split("\n")
+          .map((l) => l.trim())
+          .filter(Boolean);
+        const entries = lines
+          .map((l) => {
+            try { return JSON.parse(l); } catch { return null; }
+          })
+          .filter(Boolean) as Array<{
+            sessionId: string;
+            executionId: string;
+            snapshotId: string;
+            targetPath: string;
+            existed: boolean;
+            operation: string;
+            timestamp: string;
+          }>;
+
+        const turns: Array<{ executionId: string; files: string[]; timestamp: string }> = [];
+        for (const item of entries) {
+          const rel = path.relative(ALLOWED_ROOT, item.targetPath) || item.targetPath;
+          const last = turns[turns.length - 1];
+          if (last && last.executionId === item.executionId) {
+            if (!last.files.includes(rel)) last.files.push(rel);
+            last.timestamp = item.timestamp;
+          } else {
+            turns.push({ executionId: item.executionId, files: [rel], timestamp: item.timestamp });
+          }
+        }
+
+        const uniqueFiles = [...new Set(entries.map((e) => path.relative(ALLOWED_ROOT, e.targetPath) || e.targetPath))];
+        return Response.json(
+          {
+            ok: true,
+            sessionId,
+            turnCount: turns.length,
+            fileCount: uniqueFiles.length,
+            latestTurn: turns[turns.length - 1] || null,
+            turns: turns.slice(-10),
+          },
+          { headers }
+        );
+      }
+
+      if (req.method === "POST" && url.pathname === "/checkpoint/rollback") {
+        let body: { sessionId?: string; scope?: "last" | "all" } = {};
+        try {
+          body = await req.json();
+        } catch {}
+
+        const targetSessionId = sanitizeSessionId(body.sessionId || sessionId);
+        if (!targetSessionId) {
+          return Response.json({ ok: false, error: "Missing sessionId" }, { status: 400, headers });
+        }
+        const scope = body.scope === "all" ? "all" : "last";
+        const safeSlug = targetSessionId.replace(/[^a-zA-Z0-9._:-]/g, "_").slice(0, 128);
+        const turnDir = path.join(ALLOWED_ROOT, ".cls-backups", "_turns", safeSlug);
+        const journalPath = path.join(turnDir, "journal.jsonl");
+
+        if (!fs.existsSync(journalPath)) {
+          return Response.json({ ok: false, error: "No checkpoints recorded for this session" }, { status: 404, headers });
+        }
+
+        const rawLines = fs
+          .readFileSync(journalPath, "utf-8")
+          .split("\n")
+          .map((l) => l.trim())
+          .filter(Boolean);
+        const entries = rawLines
+          .map((l) => {
+            try { return JSON.parse(l); } catch { return null; }
+          })
+          .filter(Boolean) as Array<{
+            sessionId: string;
+            executionId: string;
+            snapshotId: string;
+            targetPath: string;
+            existed: boolean;
+            operation: string;
+            timestamp: string;
+          }>;
+
+        if (entries.length === 0) {
+          return Response.json({ ok: false, error: "Checkpoint journal is empty" }, { status: 404, headers });
+        }
+
+        let toRevert: typeof entries = [];
+        let remaining: typeof entries = [];
+
+        if (scope === "all") {
+          toRevert = [...entries];
+          remaining = [];
+        } else {
+          const lastExecId = entries[entries.length - 1].executionId;
+          let splitIdx = entries.length - 1;
+          while (splitIdx > 0 && entries[splitIdx - 1].executionId === lastExecId) {
+            splitIdx--;
+          }
+          toRevert = entries.slice(splitIdx);
+          remaining = entries.slice(0, splitIdx);
+        }
+
+        const revertedFiles: string[] = [];
+        for (let i = toRevert.length - 1; i >= 0; i--) {
+          const item = toRevert[i];
+          const safeTarget = resolveSafeCwd(path.dirname(item.targetPath));
+          const resolvedFile = path.join(safeTarget, path.basename(item.targetPath));
+          const relFile = path.relative(ALLOWED_ROOT, resolvedFile);
+          const fileSlug = relFile.replace(/[^a-zA-Z0-9._-]/g, "_") || "root-file";
+          const bakDir = path.join(ALLOWED_ROOT, ".cls-backups", fileSlug);
+          const bakPath = path.join(bakDir, `${item.snapshotId}.bak`);
+          const metaPath = path.join(bakDir, `${item.snapshotId}.meta.json`);
+
+          if (!item.existed) {
+            if (fs.existsSync(resolvedFile)) {
+              fs.unlinkSync(resolvedFile);
+            }
+          } else if (fs.existsSync(bakPath)) {
+            fs.copyFileSync(bakPath, resolvedFile);
+          }
+
+          try { fs.unlinkSync(bakPath); } catch {}
+          try { fs.unlinkSync(metaPath); } catch {}
+          if (!revertedFiles.includes(relFile)) {
+            revertedFiles.push(relFile);
+          }
+        }
+
+        if (remaining.length === 0) {
+          try { fs.unlinkSync(journalPath); } catch {}
+        } else {
+          fs.writeFileSync(
+            journalPath,
+            remaining.map((r) => JSON.stringify(r)).join("\n") + "\n",
+            "utf-8"
+          );
+        }
+
+        return Response.json(
+          {
+            ok: true,
+            sessionId: targetSessionId,
+            scope,
+            revertedCount: revertedFiles.length,
+            revertedFiles,
+            remainingTurns: [...new Set(remaining.map((r) => r.executionId))].length,
+          },
+          { headers }
+        );
+      }
+    }
+
     // Session state inspection & reset
     if (url.pathname === "/session") {
       const sessionId = sanitizeSessionId(
@@ -1258,6 +1426,7 @@ Bun.serve({
           PATH: nextPath,
           ALLOWED_ROOT,
           CLS_SESSION_ID: sessionId || "",
+          CLS_EXECUTION_ID: executionId,
           CI: "true",
           DEBIAN_FRONTEND: "noninteractive",
           GIT_TERMINAL_PROMPT: "0",
