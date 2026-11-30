@@ -1,0 +1,33 @@
+{
+  "manifest_version": 3,
+  "name": "ChatGPT Local Shell (Codex Bridge)",
+  "version": "1.2.0",
+  "description": "Execute shell commands from ChatGPT Web code blocks on your local machine and send output back autonomously.",
+  "permissions": ["storage"],
+  "host_permissions": [
+    "http://127.0.0.1:19888/*",
+    "http://localhost:19888/*"
+  ],
+  "icons": {
+    "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "ChatGPT Local Shell",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "32": "icons/icon32.png"
+    }
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://chatgpt.com/*"],
+      "js": ["content.js"],
+      "css": ["styles.css"],
+      "run_at": "document_idle"
+    }
+  ]
+}

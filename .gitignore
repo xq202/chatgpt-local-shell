@@ -1,0 +1,18 @@
+# Dependencies
+node_modules/
+bun.lock
+bun.lockb
+
+# Local environment & secrets
+.env
+.env.local
+.chatgpt-local-shell/
+
+# Archive & temporary
+archive/
+*.log
+*.bak
+
+# OS files
+.DS_Store
+Thumbs.db

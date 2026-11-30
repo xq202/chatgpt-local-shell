@@ -1,0 +1,29 @@
+{
+  "name": "chatgpt-local-shell",
+  "version": "1.2.0",
+  "description": "Bridge ChatGPT Web with your local shell for autonomous code execution and agentic terminal workflows.",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "bun run server.ts",
+    "dev": "bun --watch server.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "bun test"
+  },
+  "keywords": [
+    "chatgpt",
+    "codex",
+    "local-shell",
+    "terminal",
+    "agent",
+    "chrome-extension"
+  ],
+  "author": "trinhxuanquang",
+  "license": "MIT",
+  "devDependencies": {
+    "@types/bun": "latest",
+    "@types/chrome": "latest",
+    "@types/node": "latest",
+    "typescript": "^5.7.0"
+  }
+}

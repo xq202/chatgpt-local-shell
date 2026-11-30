@@ -1,0 +1,279 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <title>ChatGPT Local Shell</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --card-bg: #1e293b;
+      --border: #334155;
+      --text: #f8fafc;
+      --text-muted: #94a3b8;
+      --accent: #3b82f6;
+      --accent-hover: #2563eb;
+      --success: #22c55e;
+      --danger: #ef4444;
+    }
+    body {
+      width: 360px;
+      margin: 0;
+      padding: 16px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      font-size: 13px;
+      background: var(--bg);
+      color: var(--text);
+      box-sizing: border-box;
+    }
+    .header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 14px;
+      padding-bottom: 10px;
+      border-bottom: 1px solid var(--border);
+    }
+    .header h2 {
+      margin: 0;
+      font-size: 15px;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .badge {
+      font-size: 11px;
+      padding: 3px 8px;
+      border-radius: 9999px;
+      background: #374151;
+      color: #9ca3af;
+      font-weight: 600;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+    }
+    .badge.ok { background: rgba(34, 197, 94, 0.2); color: #4ade80; border: 1px solid rgba(34, 197, 94, 0.4); }
+    .badge.err { background: rgba(239, 68, 68, 0.2); color: #f87171; border: 1px solid rgba(239, 68, 68, 0.4); }
+
+    .form-group {
+      margin-bottom: 10px;
+    }
+    label {
+      display: block;
+      margin-bottom: 4px;
+      color: var(--text-muted);
+      font-size: 12px;
+      font-weight: 500;
+    }
+    .input-row {
+      display: flex;
+      gap: 6px;
+    }
+    input[type="text"], input[type="password"], input[type="number"] {
+      width: 100%;
+      box-sizing: border-box;
+      padding: 7px 10px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: #090d16;
+      color: var(--text);
+      font-family: ui-monospace, SFMono-Regular, monospace;
+      font-size: 12px;
+      outline: none;
+      transition: border-color 0.2s;
+    }
+    input[type="text"]:focus, input[type="password"]:focus, input[type="number"]:focus {
+      border-color: var(--accent);
+    }
+    .mini-btn {
+      padding: 0 10px;
+      background: var(--card-bg);
+      border: 1px solid var(--border);
+      color: var(--text);
+      border-radius: 6px;
+      font-size: 11px;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .mini-btn:hover {
+      background: #334155;
+    }
+
+    .toggles-card {
+      background: var(--card-bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 12px;
+      margin-top: 12px;
+      margin-bottom: 14px;
+    }
+    .check-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 6px 0;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+    }
+    .check-row:last-child {
+      border-bottom: none;
+    }
+    .check-row span {
+      font-size: 12px;
+      color: var(--text);
+    }
+    .check-row small {
+      display: block;
+      color: var(--text-muted);
+      font-size: 10px;
+    }
+    .switch {
+      position: relative;
+      display: inline-block;
+      width: 34px;
+      height: 18px;
+    }
+    .switch input { opacity: 0; width: 0; height: 0; }
+    .slider {
+      position: absolute;
+      cursor: pointer;
+      top: 0; left: 0; right: 0; bottom: 0;
+      background-color: #475569;
+      transition: .2s;
+      border-radius: 18px;
+    }
+    .slider:before {
+      position: absolute;
+      content: "";
+      height: 14px;
+      width: 14px;
+      left: 2px;
+      bottom: 2px;
+      background-color: white;
+      transition: .2s;
+      border-radius: 50%;
+    }
+    input:checked + .slider { background-color: var(--accent); }
+    input:checked + .slider:before { transform: translateX(16px); }
+
+    .actions-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+      margin-top: 10px;
+    }
+    .btn-full {
+      grid-column: span 2;
+    }
+    button.btn {
+      width: 100%;
+      padding: 8px 10px;
+      border: none;
+      border-radius: 6px;
+      font-weight: 600;
+      font-size: 12px;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      transition: opacity 0.2s, background 0.2s;
+    }
+    .btn-primary { background: var(--accent); color: white; }
+    .btn-primary:hover { background: var(--accent-hover); }
+    .btn-secondary { background: var(--card-bg); color: var(--text); border: 1px solid var(--border); }
+    .btn-secondary:hover { background: #334155; }
+
+    .status-msg {
+      margin-top: 10px;
+      font-size: 11px;
+      color: #93c5fd;
+      min-height: 16px;
+      text-align: center;
+    }
+    .footer-links {
+      margin-top: 12px;
+      padding-top: 8px;
+      border-top: 1px solid var(--border);
+      display: flex;
+      justify-content: space-between;
+      font-size: 11px;
+      color: var(--text-muted);
+    }
+    .footer-links a {
+      color: #60a5fa;
+      text-decoration: none;
+    }
+    .footer-links a:hover {
+      text-decoration: underline;
+    }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <h2>⚡ Local Shell <span style="font-size:11px; color:var(--text-muted); font-weight:normal;">v1.2.0</span></h2>
+    <span id="healthBadge" class="badge">Checking...</span>
+  </div>
+
+  <div class="form-group">
+    <label for="serverUrl">Runner Server URL</label>
+    <div class="input-row">
+      <input id="serverUrl" type="text" placeholder="http://127.0.0.1:19888" />
+      <button id="testBtn" class="mini-btn" title="Kiểm tra kết nối và độ trễ">Ping</button>
+    </div>
+  </div>
+
+  <div class="form-group">
+    <label for="token">Bearer Token (từ server console)</label>
+    <div class="input-row">
+      <input id="token" type="password" placeholder="Dán Bearer token..." />
+      <button id="toggleTokenBtn" class="mini-btn">Hiện</button>
+    </div>
+  </div>
+
+  <div class="form-group">
+    <label for="cwd">Working Directory (CWD)</label>
+    <div class="input-row">
+      <input id="cwd" type="text" placeholder="/home/username/Projects" />
+      <button id="autoCwdBtn" class="mini-btn" title="Tự động lấy thư mục cho phép từ Server">Lấy CWD</button>
+    </div>
+  </div>
+
+  <div class="toggles-card">
+    <div class="check-row">
+      <div>
+        <span>Tự động chạy (Auto-run)</span>
+        <small>Tự thực thi code block mới nhất</small>
+      </div>
+      <label class="switch">
+        <input id="autoRun" type="checkbox" />
+        <span class="slider"></span>
+      </label>
+    </div>
+    <div class="check-row">
+      <div>
+        <span>Tự động gửi output (Auto-send)</span>
+        <small>Dán output vào chat và bấm gửi</small>
+      </div>
+      <label class="switch">
+        <input id="autoSend" type="checkbox" />
+        <span class="slider"></span>
+      </label>
+    </div>
+  </div>
+
+  <div class="actions-grid">
+    <button id="saveBtn" class="btn btn-primary btn-full">💾 Lưu Cấu Hình</button>
+    <button id="copyPromptBtn" class="btn btn-secondary">📋 Copy Prompt</button>
+    <button id="openDashboardBtn" class="btn btn-secondary">🌐 Dashboard</button>
+  </div>
+
+  <div id="status" class="status-msg"></div>
+
+  <div class="footer-links">
+    <span>Cầu nối Codex cho ChatGPT Web</span>
+    <a id="dashboardLink" href="#" target="_blank">Mở Web UI ↗</a>
+  </div>
+
+  <script src="popup.js"></script>
+</body>
+</html>
