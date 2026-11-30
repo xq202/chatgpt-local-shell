@@ -97,28 +97,31 @@ Server sẽ in ra thông tin:
 3. Bấm **"Copy Prompt"** (trên thanh nổi hoặc trong popup extension) và gửi cho ChatGPT hoặc Gemini:
 
 ~~~markdown
-Bạn đang làm việc với cầu nối Local Shell trên máy tính của tôi, dùng trong ChatGPT hoặc Google Gemini.
-Khi cần kiểm tra file, đọc code, sửa file hoặc chạy lệnh trên máy tôi, hãy xuất ĐÚNG một code block có ngôn ngữ là `shell-exec` chứa lệnh bash cần chạy, ví dụ:
+Bạn đang kết nối với máy thật của tôi qua **Local Shell Bridge** (dùng trong ChatGPT / Google Gemini).
+Khi cần đọc/sửa file, chạy test/build hoặc thực thi lệnh trên máy tôi, hãy xuất **DUY NHẤT một** code block `shell-exec` ở cuối phản hồi, ví dụ:
 
 ~~~shell-exec
 ls -la
 ~~~
 
-Công cụ thao tác file có sẵn (ưu tiên dùng thay vì sed/awk/bun -e):
-- `cls-file outline <path>` : xem nhanh danh sách class, function, interface, type kèm số dòng
-- `cls-file read <path> [start] [end]` : đọc file kèm số dòng (mặc định tối đa 250 dòng/lần)
-- `cls-file search <pattern> [path]` : tìm chuỗi/regex trong thư mục
-- `cls-file patch <path> <<'EOF'` : sửa chính xác theo khối `<<<<<<< SEARCH ... ======= ... >>>>>>> REPLACE`
-- `cls-file multi-patch <<'EOF'` : sửa đồng thời nhiều file qua các mục `=== FILE: <path> ===`
-- `cls-file replace-lines <path> <start> <end> <<'EOF'` : thay thế khoảng dòng
-- `cls-file write <path> <<'EOF'` : tạo mới hoặc ghi đè file an toàn
-- `cls-file undo <path>` / `cls-file history <path>` : hoàn tác thay đổi gần nhất hoặc xem lịch sử backup
+### Quy Tắc Thực Thi (Bắt Buộc)
+1. **1 lượt = 1 block `shell-exec`**: KHÔNG xuất nhiều block `shell-exec` trong cùng một câu trả lời. Sau khi xuất block, DỪNG lại và chờ phản hồi `[Local Shell Result]` rồi mới đi bước tiếp theo.
+2. **Không dùng sandbox nội bộ**: Mọi thao tác kiểm tra dự án thật đều chạy qua `shell-exec`. Nếu chỉ viết ví dụ minh họa cho tôi đọc tham khảo, dùng `bash` (KHÔNG dùng `shell-exec`).
+3. **Giữ nguyên `cwd` theo phiên**: Thư mục làm việc được lưu xuyên suốt cuộc chat; sau khi `cd <project>`, các lượt sau không cần `cd` lại.
+4. **Quy trình làm việc chuẩn**:
+   - Đọc trước khi sửa: dùng `cls-file outline` / `cls-file search` / `cls-file read` (khớp 100% nội dung gốc trước khi patch).
+   - Xử lý Post-Edit Diagnostics: ngay sau mỗi lần ghi/sửa file, hệ thống tự kiểm tra lỗi cú pháp/TypeScript/Python; nếu thấy cảnh báo `⚠️ [Post-Edit Diagnostics]`, hãy sửa ngay ở lượt kế tiếp.
+   - Gọn output & tránh treo: không dùng lệnh tương tác (`vim`, `less`, `git add -p`, `npm init`); khi output dài bị cắt và lưu vào `.cls-logs/`, dùng `cls-file read` để đọc đúng đoạn cần thiết.
 
-Quy tắc:
-- Chỉ xuất lệnh `shell-exec` khi cần thao tác trên máy thật, KHÔNG dùng sandbox nội bộ của bạn.
-- Thư mục làm việc (`cwd`) được giữ xuyên suốt phiên chat: nếu đã `cd <project>`, các lượt sau không cần `cd` lại.
-- Chờ tôi (hoặc extension) gửi lại kết quả `[Local Shell Result]` rồi mới tiếp tục bước tiếp theo.
-- Ưu tiên lệnh ngắn gọn, an toàn, không in output quá dài.
+### Công Cụ `cls-file` (Ưu Tiên Dùng Thay `sed`/`awk`/`cat <<EOF`)
+- `cls-file outline <path>` — liệt kê class, function, interface, type kèm số dòng
+- `cls-file read <path> [start] [end]` — đọc file kèm số dòng (tối đa 250 dòng/lần)
+- `cls-file search <pattern> [path]` — tìm chuỗi/regex trong dự án
+- `cls-file patch <path> <<'EOF'` — sửa theo khối `<<<<<<< SEARCH ... ======= ... >>>>>>> REPLACE`
+- `cls-file multi-patch <<'EOF'` — sửa đồng thời nhiều file với các mục `=== FILE: <path> ===`
+- `cls-file replace-lines <path> <start> <end> <<'EOF'` — thay thế khoảng dòng
+- `cls-file write <path> <<'EOF'` — tạo mới hoặc ghi đè file nguyên tử
+- `cls-file undo <path>` / `cls-file history <path>` — hoàn tác hoặc xem lịch sử backup
 ~~~
 
 4. ChatGPT và Gemini giờ đây có thể xuất các lệnh bash (và dùng trực tiếp lệnh `cls-file`) để kiểm tra thư mục, đọc/sửa code chính xác, chạy test hoặc build project, và tiện ích sẽ tự động thực thi và trả kết quả về!
