@@ -1,6 +1,16 @@
 (() => {
-  const PLATFORM = location.hostname === "gemini.google.com" ? "gemini" : "chatgpt";
-  const PLATFORM_LABEL = PLATFORM === "gemini" ? "Gemini" : "ChatGPT";
+  const PLATFORM =
+    location.hostname === "gemini.google.com"
+      ? "gemini"
+      : location.hostname === "chat.deepseek.com"
+        ? "deepseek"
+        : "chatgpt";
+  const PLATFORM_LABEL =
+    PLATFORM === "gemini"
+      ? "Gemini"
+      : PLATFORM === "deepseek"
+        ? "DeepSeek"
+        : "ChatGPT";
 
   const DEFAULT_CONFIG = {
     serverUrl: "http://127.0.0.1:19888",
@@ -12,6 +22,8 @@
     autoSend: true,
     stopOnError: false,
     maxAutoRuns: 10,
+    contextLevel: "balanced",
+    outputMode: "standard",
     pillPosition: null,
   };
 
@@ -61,6 +73,9 @@ ls -la
   let stepBudgetBtn = null;
   let stopAllBtn = null;
   let undoBtn = null;
+  let handoverBtn = null;
+  let handoverPopoverEl = null;
+  let ctxStatsEl = null;
   let autoStatusEl = null;
   let consecutiveAutoRuns = 0;
   let lastAutoStatus = "";
@@ -99,6 +114,9 @@ ls -la
     } else if (PLATFORM === "gemini") {
       const m = path.match(/\/app\/([a-zA-Z0-9_-]+)/);
       if (m) return `gemini:${m[1]}`;
+    } else if (PLATFORM === "deepseek") {
+      const m = path.match(/\/a\/chat\/s\/([a-zA-Z0-9_-]+)/);
+      if (m) return `deepseek:${m[1]}`;
     }
     try {
       let fallback = sessionStorage.getItem("cls_tab_session_id");
@@ -517,12 +535,21 @@ ls -la
           "button.stop-button",
           ".send-button.stop",
         ]
-      : [
-          'button[data-testid="stop-button"]',
-          'button[data-testid="stop-generating-button"]',
-          'button[aria-label="Stop generating" i]',
-          'button[aria-label="Stop streaming" i]',
-        ];
+      : PLATFORM === "deepseek"
+        ? [
+            'button[aria-label*="Stop" i]',
+            'div[role="button"][aria-label*="Stop" i]',
+            'button[aria-label*="Dừng" i]',
+            'button[aria-label*="停止" i]',
+            ".ds-markdown--streaming",
+            "._4f9bf79 .ds-loading",
+          ]
+        : [
+            'button[data-testid="stop-button"]',
+            'button[data-testid="stop-generating-button"]',
+            'button[aria-label="Stop generating" i]',
+            'button[aria-label="Stop streaming" i]',
+          ];
 
     const isVisible = (element) => {
       const rect = element.getBoundingClientRect();
@@ -546,6 +573,19 @@ ls -la
         if (busyChild && isVisible(busyChild)) {
           return true;
         }
+      }
+    } else if (PLATFORM === "deepseek") {
+      const editor = [...document.querySelectorAll("textarea#chat-input, textarea")].find(isVisible);
+      const composer = editor?.closest(".bf38813a, .ec4f5d61, form") || editor?.parentElement?.parentElement;
+      if (composer) {
+        const actionBtns = [...composer.querySelectorAll('div[role="button"].ds-icon-button, button.ds-icon-button, div[role="button"]')];
+        const hasStopSquare = actionBtns.some((btn) => {
+          if (!isVisible(btn) || btn.getAttribute("aria-disabled") === "true") return false;
+          const rect = btn.querySelector("svg rect");
+          const label = (btn.getAttribute("aria-label") || "").toLowerCase();
+          return Boolean(rect) || label.includes("stop") || label.includes("dừng") || label.includes("停止");
+        });
+        if (hasStopSquare) return true;
       }
     }
 
@@ -598,12 +638,22 @@ ls -la
     const match = cls.match(/language-([a-z0-9_-]+)/i);
     if (match) return match[1].toLowerCase();
 
-    const geminiCodeBlock = PLATFORM === "gemini"
+    const platformCodeBlock = PLATFORM === "gemini"
       ? preEl.closest("code-block, .code-block")
-      : null;
+      : PLATFORM === "deepseek"
+        ? preEl.closest(".md-code-block")
+        : null;
+
+    if (PLATFORM === "deepseek" && platformCodeBlock) {
+      const infoEl = platformCodeBlock.querySelector(
+        ".md-code-block-infostring, .md-code-block-banner span, .md-code-block-banner-wrap span"
+      );
+      const infoLabel = (infoEl?.textContent || "").trim().toLowerCase();
+      if (SUPPORTED_LANGS.has(infoLabel)) return infoLabel;
+    }
 
     const roots = [
-      geminiCodeBlock,
+      platformCodeBlock,
       preEl.parentElement,
       preEl.parentElement?.parentElement,
       preEl.parentElement?.parentElement?.parentElement,
@@ -661,11 +711,18 @@ ls -la
           '[contenteditable="true"][role="textbox"]',
           "textarea",
         ].join(", ")
-      : [
-          "#prompt-textarea",
-          'div[contenteditable="true"][role="textbox"]',
-          "textarea",
-        ].join(", ");
+      : PLATFORM === "deepseek"
+        ? [
+            "textarea#chat-input",
+            "textarea.ds-scroll-area",
+            'textarea[placeholder*="DeepSeek" i]',
+            "textarea",
+          ].join(", ")
+        : [
+            "#prompt-textarea",
+            'div[contenteditable="true"][role="textbox"]',
+            "textarea",
+          ].join(", ");
 
     const editor = [...document.querySelectorAll(editorSelector)].find(isVisible);
 
@@ -701,13 +758,22 @@ ls -la
     editor.focus();
 
     if (editor.tagName === "TEXTAREA" || editor.tagName === "INPUT") {
+      const previousValue = editor.value;
       const prototype = editor.tagName === "TEXTAREA"
         ? HTMLTextAreaElement.prototype
         : HTMLInputElement.prototype;
       const setter = Object.getOwnPropertyDescriptor(prototype, "value")?.set;
       if (setter) setter.call(editor, text);
       else editor.value = text;
-      editor.dispatchEvent(new Event("input", { bubbles: true }));
+      if (editor._valueTracker) {
+        editor._valueTracker.setValue(previousValue);
+      }
+      editor.dispatchEvent(new InputEvent("input", {
+        bubbles: true,
+        inputType: "insertText",
+        data: text,
+      }));
+      editor.dispatchEvent(new Event("change", { bubbles: true }));
     } else {
       try {
         const selection = window.getSelection();
@@ -777,17 +843,30 @@ ls -la
           'button[data-test-id="send-button"]',
           'button[type="submit"]',
         ]
-      : [
-          'button[data-testid="send-button"]',
-          'button[data-testid="composer-send-button"]',
-          "button#composer-submit-button",
-          'button[aria-label*="Send" i]',
-          'button[aria-label*="Gửi" i]',
-          'button[type="submit"]',
-        ];
+      : PLATFORM === "deepseek"
+        ? [
+            'div[role="button"][aria-label*="Send" i]',
+            'button[aria-label*="Send" i]',
+            'div[role="button"][aria-label*="Gửi" i]',
+            'div[role="button"][aria-label*="发送" i]',
+            ".bf38813a div[role='button'].ds-icon-button:last-of-type",
+            ".ec4f5d61 div[role='button'].ds-icon-button:last-of-type",
+            'button[type="submit"]',
+          ]
+        : [
+            'button[data-testid="send-button"]',
+            'button[data-testid="composer-send-button"]',
+            "button#composer-submit-button",
+            'button[aria-label*="Send" i]',
+            'button[aria-label*="Gửi" i]',
+            'button[type="submit"]',
+          ];
 
     const findSendButton = () => {
-      const scope = editor.closest("form, .input-area, .text-input-field, chat-input") || document;
+      const scope =
+        editor.closest("form, .input-area, .text-input-field, chat-input, .bf38813a, .ec4f5d61") ||
+        (PLATFORM === "deepseek" ? editor.parentElement?.parentElement : null) ||
+        document;
       const scopes = scope !== document ? [scope, document] : [document];
 
       for (const selector of sendSelectors) {
@@ -808,11 +887,60 @@ ls -la
             isVisible(button) &&
             !button.disabled &&
             button.getAttribute("aria-disabled") !== "true" &&
-            !button.classList.contains("disabled")
+            !button.classList.contains("disabled") &&
+            !button.classList.contains("ds-icon-button--disabled")
           ) return button;
         }
       }
+
+      if (PLATFORM === "deepseek") {
+        // Walk up from textarea to locate the composer container holding both textarea and the send icon button
+        let container = editor.parentElement;
+        for (let depth = 0; depth < 5 && container && container !== document.body; depth++) {
+          const roleButtons = [
+            ...container.querySelectorAll('div[role="button"], button'),
+          ].filter((btn) => {
+            if (!isVisible(btn)) return false;
+            if (btn.disabled || btn.getAttribute("aria-disabled") === "true") return false;
+            if (btn.classList.contains("disabled") || btn.classList.contains("ds-icon-button--disabled")) return false;
+            if (!btn.querySelector("svg")) return false;
+            // Ignore mode toggle pills like DeepThink / Search that have visible text labels
+            const btnText = (btn.innerText || btn.textContent || "").trim();
+            if (btnText.length > 0) return false;
+            return true;
+          });
+
+          if (roleButtons.length > 0) {
+            // Pick the rightmost icon-only button in the composer (DeepSeek places Send at the bottom-right)
+            roleButtons.sort((a, b) => {
+              const ra = a.getBoundingClientRect();
+              const rb = b.getBoundingClientRect();
+              return (rb.right - ra.right) || (rb.bottom - ra.bottom);
+            });
+            return roleButtons[0];
+          }
+          container = container.parentElement;
+        }
+      }
+
       return null;
+    };
+
+    const submitWithEnter = () => {
+      try {
+        editor.focus();
+        const eventInit = {
+          key: "Enter",
+          code: "Enter",
+          keyCode: 13,
+          which: 13,
+          bubbles: true,
+          cancelable: true,
+        };
+        editor.dispatchEvent(new KeyboardEvent("keydown", eventInit));
+        editor.dispatchEvent(new KeyboardEvent("keypress", eventInit));
+        editor.dispatchEvent(new KeyboardEvent("keyup", eventInit));
+      } catch {}
     };
 
     const isMessageSubmitted = () =>
@@ -834,31 +962,26 @@ ls -la
       }
 
       const sendButton = findSendButton();
-      if (!sendButton) continue;
+      if (sendButton) {
+        sendButton.click();
+        await new Promise((resolve) => setTimeout(resolve, 450));
 
-      sendButton.click();
-      await new Promise((resolve) => setTimeout(resolve, 450));
+        if (isMessageSubmitted()) {
+          return { ok: true, sent: true, reason: "Đã gửi qua nút Send." };
+        }
 
-      if (isMessageSubmitted()) {
-        return { ok: true, sent: true, reason: "Đã gửi qua nút Send." };
-      }
-
-      // Fallback keyboard submission; do not click Send a second time.
-      try {
-        editor.focus();
-        editor.dispatchEvent(new KeyboardEvent("keydown", {
-          key: "Enter",
-          code: "Enter",
-          keyCode: 13,
-          which: 13,
-          bubbles: true,
-          cancelable: true,
-        }));
-      } catch {}
-
-      await new Promise((resolve) => setTimeout(resolve, 350));
-      if (isMessageSubmitted()) {
-        return { ok: true, sent: true, reason: "Đã gửi bằng phím Enter." };
+        // Fallback keyboard submission; do not click Send a second time.
+        submitWithEnter();
+        await new Promise((resolve) => setTimeout(resolve, 350));
+        if (isMessageSubmitted()) {
+          return { ok: true, sent: true, reason: "Đã gửi bằng phím Enter." };
+        }
+      } else if (attempt >= 2) {
+        submitWithEnter();
+        await new Promise((resolve) => setTimeout(resolve, 350));
+        if (isMessageSubmitted()) {
+          return { ok: true, sent: true, reason: "Đã gửi bằng phím Enter." };
+        }
       }
     }
 
@@ -1087,6 +1210,7 @@ ls -la
           sessionId,
           resetSession: shouldReset || undefined,
           executionId,
+          outputMode: config.outputMode || "standard",
         }),
         signal: abortCtrl.signal,
       });
@@ -1127,6 +1251,7 @@ ls -la
         safeDisplay,
         fence,
       ].join("\n");
+      updateContextStats(command.length + replyText.length);
 
       if (source === "auto" && config.stopOnError && data.exitCode !== 0 && isAutoModeActive()) {
         await insertTextAndSend(replyText);
@@ -1183,7 +1308,7 @@ ls -la
     if (
       !preEl ||
       preEl.classList.contains("cls-output") ||
-      preEl.closest(".cls-output, .cls-bar, #cls-floating-pill, .cls-output-wrapper")
+      preEl.closest(".cls-output, .cls-bar, #cls-floating-pill, .cls-output-wrapper, .ds-think-content")
     )
       return;
     if (preEl.dataset.clsAttached === "1" || preEl.closest("[data-cls-attached='1']")) return;
@@ -1260,6 +1385,19 @@ ls -la
           (node.innerText || node.textContent || "").trim()
         );
         if (meaningful.length) return meaningful;
+      }
+      return [];
+    }
+
+    if (PLATFORM === "deepseek") {
+      const messages = [...document.querySelectorAll(".ds-message")].filter((node) =>
+        Boolean(node.querySelector(".ds-markdown"))
+      );
+      if (messages.length) return messages;
+
+      const markdowns = [...document.querySelectorAll(".ds-markdown")];
+      if (markdowns.length) {
+        return [...new Set(markdowns.map((md) => md.closest(".ds-message") || md))];
       }
       return [];
     }
@@ -1387,7 +1525,7 @@ ls -la
     return attached.filter((el) => {
       if (
         el.classList.contains("cls-output") ||
-        el.closest(".cls-output, .cls-bar, #cls-floating-pill, .cls-output-wrapper")
+        el.closest(".cls-output, .cls-bar, #cls-floating-pill, .cls-output-wrapper, .ds-think-content")
       )
         return false;
       const codeEl = getCodeElement(el);
@@ -1671,6 +1809,19 @@ ls -la
     }
   }
 
+  function updateContextStats(chars) {
+    if (!ctxStatsEl) return;
+    const n = Number(chars) || 0;
+    if (n <= 0) {
+      ctxStatsEl.style.display = "none";
+      return;
+    }
+    const tokens = Math.ceil(n / 4);
+    ctxStatsEl.textContent = `Ctx ~${tokens}t`;
+    ctxStatsEl.title = `Extension gửi đi ~${n} ký tự (~${tokens} tokens). Không gồm lịch sử phía server ChatGPT/Gemini.`;
+    ctxStatsEl.style.display = "";
+  }
+
   function setAutoStatus(state, detail = "") {
     const key = `${state}|${detail}`;
     if (lastAutoStatus === key) return;
@@ -1756,6 +1907,11 @@ ls -la
     autoStatusEl.className = "cls-status";
     autoStatusEl.textContent = config.autoRun ? "Ready" : "Disabled";
 
+    ctxStatsEl = document.createElement("span");
+    ctxStatsEl.className = "cls-status";
+    ctxStatsEl.style.display = "none";
+    ctxStatsEl.title = "Dung lượng cục bộ extension gửi đi (Prompt/Result), KHÔNG gồm lịch sử phía server ChatGPT/Gemini";
+
     stopAllBtn = document.createElement("button");
     stopAllBtn.type = "button";
     stopAllBtn.className = "cls-pill-btn danger";
@@ -1818,6 +1974,7 @@ ls -la
           const params = new URLSearchParams();
           if (sessionId) params.set("sessionId", sessionId);
           if (config.cwd) params.set("cwd", config.cwd);
+          params.set("level", config.contextLevel || "balanced");
           const res = await bgFetch(`${baseUrl}/context?${params.toString()}`, {
             method: "GET",
             headers: {
@@ -1832,6 +1989,7 @@ ls -la
         }
       } catch {}
       await navigator.clipboard.writeText(fullPrompt);
+      updateContextStats(fullPrompt.length);
       copyBtn.textContent = withContext ? "Copied +Ctx!" : "Copied!";
       setTimeout(() => (copyBtn.textContent = "Prompt"), 1600);
     });
@@ -1844,6 +2002,125 @@ ls -la
     dashBtn.addEventListener("click", () => {
       const baseUrl = (config.serverUrl || DEFAULT_CONFIG.serverUrl).replace(/\/$/, "");
       window.open(baseUrl, "_blank");
+    });
+
+    handoverBtn = document.createElement("button");
+    handoverBtn.type = "button";
+    handoverBtn.className = "cls-pill-btn";
+    handoverBtn.textContent = "Handover";
+    handoverBtn.title = "Đóng gói bàn giao phiên (Task / Next steps) và copy prompt";
+
+    handoverPopoverEl = document.createElement("div");
+    handoverPopoverEl.className = "cls-root-popover";
+    handoverPopoverEl.innerHTML = `
+      <div class="cls-root-popover-header">
+        <span>📦 Session Handover</span>
+        <button type="button" class="cls-pill-btn" data-action="close" style="padding:1px 6px;">✕</button>
+      </div>
+      <input type="text" class="cls-root-popover-input" data-role="task" placeholder="Task (tùy chọn)" />
+      <textarea class="cls-root-popover-input" data-role="next-steps" placeholder="Next steps (mỗi dòng 1 bước, tùy chọn)" rows="3" style="resize:vertical;"></textarea>
+      <div class="cls-root-popover-msg" data-role="msg"></div>
+      <div class="cls-root-popover-actions">
+        <button type="button" class="cls-pill-btn" data-action="cancel">Hủy</button>
+        <button type="button" class="cls-pill-btn active" data-action="generate">Tạo & Copy</button>
+      </div>
+    `;
+    document.body.appendChild(handoverPopoverEl);
+
+    const handoverTaskInput = handoverPopoverEl.querySelector('[data-role="task"]');
+    const handoverNextInput = handoverPopoverEl.querySelector('[data-role="next-steps"]');
+    const handoverMsg = handoverPopoverEl.querySelector('[data-role="msg"]');
+
+    function positionHandoverPopover() {
+      const rect = handoverBtn.getBoundingClientRect();
+      const popWidth = 310;
+      const left = Math.max(10, Math.min(window.innerWidth - popWidth - 10, rect.left));
+      handoverPopoverEl.style.left = `${left}px`;
+      if (rect.top > 240) {
+        handoverPopoverEl.style.top = "auto";
+        handoverPopoverEl.style.bottom = `${Math.max(10, window.innerHeight - rect.top + 8)}px`;
+      } else {
+        handoverPopoverEl.style.bottom = "auto";
+        handoverPopoverEl.style.top = `${Math.min(window.innerHeight - 220, rect.bottom + 8)}px`;
+      }
+    }
+
+    function openHandoverPopover() {
+      handoverMsg.textContent = "";
+      handoverPopoverEl.classList.add("open");
+      positionHandoverPopover();
+      handoverTaskInput.focus();
+    }
+
+    async function generateHandover() {
+      if (!config.token) {
+        handoverMsg.textContent = "Cần cấu hình Bearer Token trước.";
+        return;
+      }
+      const nextSteps = handoverNextInput.value
+        .split("\n")
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const task = handoverTaskInput.value.trim();
+      handoverMsg.textContent = "Đang tạo bàn giao...";
+      try {
+        const baseUrl = (config.serverUrl || DEFAULT_CONFIG.serverUrl).replace(/\/$/, "");
+        const sessionId = getSessionId();
+        const res = await bgFetch(`${baseUrl}/handover`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${config.token}`,
+            "X-Session-Id": sessionId,
+          },
+          body: JSON.stringify({
+            sessionId,
+            cwd: config.cwd || undefined,
+            task: task || undefined,
+            nextSteps: nextSteps.length ? nextSteps : undefined,
+          }),
+        });
+        if (!res.ok || !res.data?.ok) {
+          handoverMsg.textContent = res.data?.error || `Lỗi ${res.status}`;
+          return;
+        }
+        await navigator.clipboard.writeText(res.data.handoverPrompt || "");
+        const tokens =
+          res.data.estimatedTokens || Math.ceil((res.data.handoverPrompt || "").length / 4);
+        handoverMsg.textContent = `Đã copy (~${tokens} tokens). Dán vào chat mới.`;
+        setTimeout(() => handoverPopoverEl.classList.remove("open"), 1500);
+      } catch (err) {
+        handoverMsg.textContent = `Lỗi: ${err?.message || err}`;
+      }
+    }
+
+    handoverPopoverEl.querySelector('[data-action="close"]').addEventListener("click", () => {
+      handoverPopoverEl.classList.remove("open");
+    });
+    handoverPopoverEl.querySelector('[data-action="cancel"]').addEventListener("click", () => {
+      handoverPopoverEl.classList.remove("open");
+    });
+    handoverPopoverEl.querySelector('[data-action="generate"]').addEventListener("click", () => {
+      generateHandover();
+    });
+    handoverNextInput.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") handoverPopoverEl.classList.remove("open");
+    });
+    handoverBtn.addEventListener("click", () => {
+      if (handoverPopoverEl.classList.contains("open")) {
+        handoverPopoverEl.classList.remove("open");
+      } else {
+        openHandoverPopover();
+      }
+    });
+    document.addEventListener("mousedown", (e) => {
+      if (
+        handoverPopoverEl.classList.contains("open") &&
+        !handoverPopoverEl.contains(e.target) &&
+        !handoverBtn.contains(e.target)
+      ) {
+        handoverPopoverEl.classList.remove("open");
+      }
     });
 
     rootDirBtn = document.createElement("button");
@@ -1997,9 +2274,11 @@ ls -la
     pill.appendChild(autoStatusEl);
     pill.appendChild(stopAllBtn);
     pill.appendChild(undoBtn);
+    pill.appendChild(ctxStatsEl);
     pill.appendChild(rootDirBtn);
     pill.appendChild(modeSelectEl);
     pill.appendChild(stepBudgetBtn);
+    pill.appendChild(handoverBtn);
     pill.appendChild(copyBtn);
     pill.appendChild(dashBtn);
     document.body.appendChild(pill);

@@ -3,7 +3,7 @@ import * as path from "node:path";
 import * as os from "node:os";
 import * as crypto from "node:crypto";
 
-const VERSION = "1.3.0";
+const VERSION = "1.4.0";
 const HOST = process.env.HOST || "127.0.0.1";
 const PORT = Number(process.env.PORT || 19888);
 
@@ -55,6 +55,26 @@ function resolveShellBinary(): string {
 
 const ALLOWED_ROOT = resolveInitialAllowedRoot();
 const MAX_OUTPUT_CHARS = 32000;
+const OUTPUT_MODE_LIMITS = {
+  compact: 1500,
+  standard: MAX_OUTPUT_CHARS,
+  full: 120000,
+} as const;
+type OutputMode = keyof typeof OUTPUT_MODE_LIMITS;
+type ContextLevel = "lite" | "balanced" | "deep";
+
+function normalizeOutputMode(raw?: string | null): OutputMode {
+  const val = String(raw || "").trim().toLowerCase();
+  if (val === "compact" || val === "full") return val;
+  return "standard";
+}
+
+function normalizeContextLevel(raw?: string | null): ContextLevel {
+  const val = String(raw || "").trim().toLowerCase();
+  if (val === "lite" || val === "deep") return val;
+  return "balanced";
+}
+
 const DEFAULT_TIMEOUT_MS = 30000;
 const MAX_TIMEOUT_MS = 300000; // 5 minutes
 
@@ -514,6 +534,7 @@ function setSessionCwd(sessionId: string, cwd: string): SessionState {
 const activeProcesses = new Map<string, ActiveProcess>();
 const recentExecutions: Array<{
   id: string;
+  sessionId?: string;
   command: string;
   cwd: string;
   exitCode: number | null;
@@ -596,7 +617,74 @@ function buildDirectoryTree(rootDir: string, maxDepth = 2, maxEntries = 60): str
   return lines.join("\n");
 }
 
-function getGitSummary(targetDir: string): { isGit: boolean; branch?: string; status?: string } {
+interface HandoverState {
+  version: string;
+  updatedAt: string;
+  sessionId?: string;
+  cwd: string;
+  task: string;
+  summary: string;
+  nextSteps: string[];
+  modifiedFiles: string[];
+  recentCommands: Array<{ command: string; exitCode: number | null; ok: boolean }>;
+  gitBranch?: string;
+  gitStatus?: string;
+  gitDiffStat?: string;
+}
+
+const HANDOVER_FILENAME = ".cls-handover.json";
+
+function getHandoverFilePath(targetDir: string): string {
+  return path.join(targetDir, HANDOVER_FILENAME);
+}
+
+function readHandoverState(targetDir: string): HandoverState | null {
+  try {
+    const filePath = getHandoverFilePath(targetDir);
+    if (!fs.existsSync(filePath)) return null;
+    const raw = fs.readFileSync(filePath, "utf-8");
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object") return null;
+    return parsed as HandoverState;
+  } catch {
+    return null;
+  }
+}
+
+function getSessionTouchedFiles(sessionId?: string, targetDir?: string): string[] {
+  if (!sessionId) return [];
+  const safeSlug = sessionId.replace(/[^a-zA-Z0-9._:-]/g, "_").slice(0, 128);
+  const journalPath = path.join(ALLOWED_ROOT, ".cls-backups", "_turns", safeSlug, "journal.jsonl");
+  if (!fs.existsSync(journalPath)) return [];
+  try {
+    const lines = fs
+      .readFileSync(journalPath, "utf-8")
+      .split("\n")
+      .map((l) => l.trim())
+      .filter(Boolean);
+    const files: string[] = [];
+    const baseDir = targetDir || ALLOWED_ROOT;
+    for (const line of lines) {
+      try {
+        const entry = JSON.parse(line);
+        if (entry?.targetPath) {
+          const rel = path.relative(baseDir, entry.targetPath) || entry.targetPath;
+          if (!files.includes(rel)) files.push(rel);
+        }
+      } catch {}
+    }
+    return files.slice(-20);
+  } catch {
+    return [];
+  }
+}
+
+function getGitSummary(targetDir: string): {
+  isGit: boolean;
+  branch?: string;
+  status?: string;
+  diffStat?: string;
+} {
   try {
     const branchProc = Bun.spawnSync(["git", "rev-parse", "--abbrev-ref", "HEAD"], {
       cwd: targetDir,
@@ -618,13 +706,120 @@ function getGitSummary(targetDir: string): { isGit: boolean; branch?: string; st
         ? [...statusLines.slice(0, 25), `... (${statusLines.length - 25} more files)`].join("\n")
         : rawStatus || "(clean working tree)";
 
-    return { isGit: true, branch, status };
+    const diffProc = Bun.spawnSync(["git", "diff", "--stat"], {
+      cwd: targetDir,
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const diffStat =
+      diffProc.exitCode === 0 ? new TextDecoder().decode(diffProc.stdout).trim() : "";
+
+    return { isGit: true, branch, status, diffStat: diffStat || undefined };
   } catch {
     return { isGit: false };
   }
 }
 
-function readProjectGuide(targetDir: string): { fileName: string; content: string } | null {
+function formatHandoverMarkdown(state: HandoverState): string {
+  const lines: string[] = [
+    `--- Trạng thái bàn giao phiên trước (L2 Task Memory) ---`,
+    `Cập nhật lúc: ${state.updatedAt}`,
+  ];
+  if (state.task) lines.push(`Nhiệm vụ: ${state.task}`);
+  if (state.summary) lines.push(`Tóm tắt: ${state.summary}`);
+  if (state.modifiedFiles.length > 0) {
+    lines.push(`File đã chạm tới:\n${state.modifiedFiles.map((f) => `- ${f}`).join("\n")}`);
+  }
+  if (state.recentCommands.length > 0) {
+    lines.push(
+      `Lệnh gần nhất:\n${state.recentCommands
+        .map((c) => `- [${c.ok ? "OK" : `ERR:${c.exitCode ?? "?"}`}] ${c.command}`)
+        .join("\n")}`
+    );
+  }
+  if (state.nextSteps.length > 0) {
+    lines.push(`Việc cần làm tiếp:\n${state.nextSteps.map((s) => `- ${s}`).join("\n")}`);
+  }
+  return lines.join("\n");
+}
+
+function buildHandoverState(params: {
+  targetDir: string;
+  sessionId?: string;
+  task?: string;
+  summary?: string;
+  nextSteps?: string[];
+}): HandoverState {
+  const git = getGitSummary(params.targetDir);
+  const touchedFiles = getSessionTouchedFiles(params.sessionId, params.targetDir);
+  const sessionCmds = recentExecutions
+    .filter((e) => (!params.sessionId || e.sessionId === params.sessionId))
+    .slice(0, 8)
+    .reverse()
+    .map((e) => ({ command: e.command, exitCode: e.exitCode, ok: e.ok }));
+
+  const fallbackTask =
+    params.task?.trim() ||
+    readHandoverState(params.targetDir)?.task ||
+    `Tiếp tục công việc tại ${path.basename(params.targetDir)}`;
+
+  const autoSummaryParts: string[] = [];
+  if (git.isGit && git.branch) {
+    autoSummaryParts.push(`Branch: ${git.branch}.`);
+  }
+  if (touchedFiles.length > 0) {
+    autoSummaryParts.push(`Đã chỉnh sửa ${touchedFiles.length} file trong phiên.`);
+  }
+  if (sessionCmds.length > 0) {
+    const passed = sessionCmds.filter((c) => c.ok).length;
+    autoSummaryParts.push(`Đã chạy ${sessionCmds.length} lệnh (${passed} thành công).`);
+  }
+
+  return {
+    version: VERSION,
+    updatedAt: new Date().toISOString(),
+    sessionId: params.sessionId || undefined,
+    cwd: params.targetDir,
+    task: fallbackTask,
+    summary: params.summary?.trim() || autoSummaryParts.join(" ") || "Đã lưu trạng thái làm việc hiện tại.",
+    nextSteps: Array.isArray(params.nextSteps)
+      ? params.nextSteps.map((s) => String(s).trim()).filter(Boolean)
+      : [],
+    modifiedFiles: touchedFiles,
+    recentCommands: sessionCmds,
+    gitBranch: git.branch,
+    gitStatus: git.status,
+    gitDiffStat: git.diffStat,
+  };
+}
+
+function buildHandoverPrompt(state: HandoverState): string {
+  const baseRules = [
+    "Bạn đang kết nối với máy thật của tôi qua Local Shell Bridge.",
+    "Khi cần đọc/sửa file, chạy test/build hoặc thực thi lệnh trên máy tôi, hãy xuất DUY NHẤT một code block `shell-exec` ở cuối phản hồi và chờ `[Local Shell Result]`.",
+    "Ưu tiên dùng `cls-file outline/read/search/patch/multi-patch/write/undo` thay vì `sed`/`awk`.",
+  ].join("\n");
+
+  const sections = [
+    baseRules,
+    formatHandoverMarkdown(state),
+  ];
+
+  if (state.gitStatus) {
+    sections.push(`Git status (${state.gitBranch || "HEAD"}):\n${state.gitStatus}`);
+  }
+  if (state.gitDiffStat) {
+    sections.push(`Git diff --stat:\n${state.gitDiffStat}`);
+  }
+
+  sections.push(
+    "Hãy xác nhận ngắn gọn bạn đã nắm trạng thái bàn giao trên và đề xuất bước hành động tiếp theo."
+  );
+
+  return sections.join("\n\n");
+}
+
+function readProjectGuide(targetDir: string, maxChars?: number): { fileName: string; content: string } | null {
   const candidates = ["AGENTS.md", "CLAUDE.md", ".cursorrules", "README.md"];
   for (const name of candidates) {
     const fullPath = path.join(targetDir, name);
@@ -632,7 +827,8 @@ function readProjectGuide(targetDir: string): { fileName: string; content: strin
       if (fs.existsSync(fullPath) && fs.statSync(fullPath).isFile()) {
         const raw = fs.readFileSync(fullPath, "utf-8").trim();
         if (!raw) continue;
-        const limit = name === "README.md" ? 1200 : 2500;
+        const defaultLimit = name === "README.md" ? 1200 : 2500;
+        const limit = typeof maxChars === "number" ? maxChars : defaultLimit;
         const clipped = raw.length > limit ? raw.slice(0, limit) + "\n... (truncated)" : raw;
         return { fileName: name, content: clipped };
       }
@@ -641,23 +837,49 @@ function readProjectGuide(targetDir: string): { fileName: string; content: strin
   return null;
 }
 
-function buildProjectContextBlock(targetDir: string): {
+function buildProjectContextBlock(
+  targetDir: string,
+  options?: { level?: ContextLevel; sessionId?: string }
+): {
   cwd: string;
+  level: ContextLevel;
+  estimatedChars: number;
+  estimatedTokens: number;
   tree: string;
-  git: { isGit: boolean; branch?: string; status?: string };
+  git: { isGit: boolean; branch?: string; status?: string; diffStat?: string };
   guide: { fileName: string; content: string } | null;
+  handover: HandoverState | null;
   formatted: string;
 } {
-  const tree = buildDirectoryTree(targetDir, 2, 60);
+  const level = options?.level || "balanced";
   const git = getGitSummary(targetDir);
-  const guide = readProjectGuide(targetDir);
+  const handover = readHandoverState(targetDir);
+  const tree = level === "lite" ? "" : buildDirectoryTree(targetDir, level === "deep" ? 3 : 2, level === "deep" ? 90 : 60);
+  const guide =
+    level === "lite"
+      ? null
+      : readProjectGuide(targetDir, level === "deep" ? 4000 : undefined);
 
   const sections: string[] = [
-    `--- Ngữ cảnh dự án hiện tại ---`,
+    `--- Ngữ cảnh dự án hiện tại (Context Level: ${level.toUpperCase()}) ---`,
   ];
 
   if (git.isGit) {
     sections.push(`Git branch: ${git.branch}\nGit status:\n${git.status}`);
+    if (level === "deep" && git.diffStat) {
+      sections.push(`Git diff --stat:\n${git.diffStat}`);
+    }
+  }
+
+  if (handover) {
+    sections.push(formatHandoverMarkdown(handover));
+  }
+
+  if (level === "deep" && options?.sessionId) {
+    const touched = getSessionTouchedFiles(options.sessionId, targetDir);
+    if (touched.length > 0) {
+      sections.push(`File vừa sửa trong phiên hiện tại:\n${touched.map((f) => `- ${f}`).join("\n")}`);
+    }
   }
 
   if (tree) {
@@ -668,12 +890,20 @@ function buildProjectContextBlock(targetDir: string): {
     sections.push(`Tài liệu hướng dẫn (${guide.fileName}):\n${guide.content}`);
   }
 
+  const formatted = sections.join("\n\n");
+  const estimatedChars = formatted.length;
+  const estimatedTokens = Math.ceil(estimatedChars / 4);
+
   return {
     cwd: targetDir,
+    level,
+    estimatedChars,
+    estimatedTokens,
     tree,
     git,
     guide,
-    formatted: sections.join("\n\n"),
+    handover,
+    formatted,
   };
 }
 
@@ -1052,21 +1282,106 @@ Bun.serve({
       );
     }
 
-    // Project context snapshot for System Prompt injection
+    // Project context snapshot for System Prompt injection (supports level=lite|balanced|deep)
     if (req.method === "GET" && url.pathname === "/context") {
       const sessionId = sanitizeSessionId(
         url.searchParams.get("sessionId") || req.headers.get("x-session-id")
       );
       const session = sessionId ? getSession(sessionId) : null;
       const requestedCwd = url.searchParams.get("cwd")?.trim() || session?.cwd;
+      const level = normalizeContextLevel(url.searchParams.get("level"));
       let targetDir: string;
       try {
         targetDir = resolveSafeCwd(requestedCwd);
       } catch (err: any) {
         return Response.json({ ok: false, error: err.message }, { status: 403, headers });
       }
-      const ctx = buildProjectContextBlock(targetDir);
+      const ctx = buildProjectContextBlock(targetDir, { level, sessionId: sessionId || undefined });
       return Response.json({ ok: true, ...ctx }, { headers });
+    }
+
+    // Session Handover / Context Compaction endpoint
+    if (url.pathname === "/handover") {
+      const querySessionId = sanitizeSessionId(
+        url.searchParams.get("sessionId") || req.headers.get("x-session-id")
+      );
+
+      if (req.method === "GET") {
+        const session = querySessionId ? getSession(querySessionId) : null;
+        const requestedCwd = url.searchParams.get("cwd")?.trim() || session?.cwd;
+        let targetDir: string;
+        try {
+          targetDir = resolveSafeCwd(requestedCwd);
+        } catch (err: any) {
+          return Response.json({ ok: false, error: err.message }, { status: 403, headers });
+        }
+        const state = readHandoverState(targetDir);
+        if (!state) {
+          return Response.json({ ok: true, exists: false, cwd: targetDir, handover: null }, { headers });
+        }
+        const prompt = buildHandoverPrompt(state);
+        return Response.json(
+          {
+            ok: true,
+            exists: true,
+            cwd: targetDir,
+            handover: state,
+            handoverPrompt: prompt,
+            estimatedTokens: Math.ceil(prompt.length / 4),
+          },
+          { headers }
+        );
+      }
+
+      if (req.method === "POST") {
+        let body: {
+          sessionId?: string;
+          cwd?: string;
+          task?: string;
+          summary?: string;
+          nextSteps?: string[];
+        } = {};
+        try {
+          body = await req.json();
+        } catch {}
+
+        const sessionId = sanitizeSessionId(body.sessionId || querySessionId);
+        const session = sessionId ? getSession(sessionId) : null;
+        const requestedCwd = body.cwd?.trim() || session?.cwd;
+        let targetDir: string;
+        try {
+          targetDir = resolveSafeCwd(requestedCwd);
+        } catch (err: any) {
+          return Response.json({ ok: false, error: err.message }, { status: 403, headers });
+        }
+
+        const state = buildHandoverState({
+          targetDir,
+          sessionId: sessionId || undefined,
+          task: body.task,
+          summary: body.summary,
+          nextSteps: body.nextSteps,
+        });
+
+        fs.writeFileSync(
+          getHandoverFilePath(targetDir),
+          JSON.stringify(state, null, 2) + "\n",
+          "utf-8"
+        );
+
+        const handoverPrompt = buildHandoverPrompt(state);
+        return Response.json(
+          {
+            ok: true,
+            cwd: targetDir,
+            handover: state,
+            handoverPrompt,
+            estimatedChars: handoverPrompt.length,
+            estimatedTokens: Math.ceil(handoverPrompt.length / 4),
+          },
+          { headers }
+        );
+      }
     }
 
     // Turn Checkpoint inspection & rollback
@@ -1327,6 +1642,7 @@ Bun.serve({
         executionId?: string;
         sessionId?: string;
         resetSession?: boolean;
+        outputMode?: OutputMode;
       };
       try {
         body = await req.json();
@@ -1390,6 +1706,10 @@ Bun.serve({
         Math.max(Number(body.timeoutMs) || DEFAULT_TIMEOUT_MS, 1000),
         MAX_TIMEOUT_MS
       );
+      const outputMode = normalizeOutputMode(
+        body.outputMode || req.headers.get("x-output-mode")
+      );
+      const maxOutputChars = OUTPUT_MODE_LIMITS[outputMode];
 
       const executionId = body.executionId || crypto.randomUUID();
       const started = Date.now();
@@ -1494,6 +1814,7 @@ Bun.serve({
 
         recordExecution({
           id: executionId,
+          sessionId: sessionId || undefined,
           command: command.length > 80 ? command.slice(0, 77) + "..." : command,
           cwd: finalCwd,
           exitCode: timedOut ? -1 : exitCode,
@@ -1507,12 +1828,13 @@ Bun.serve({
             ok,
             executionId,
             sessionId: sessionId || undefined,
+            outputMode,
             exitCode: timedOut ? -1 : exitCode,
             timedOut,
             cwd: finalCwd,
             durationMs,
-            stdout: truncateOutput(stdoutRaw, MAX_OUTPUT_CHARS, { executionId, stream: "stdout" }),
-            stderr: truncateOutput(stderrRaw, MAX_OUTPUT_CHARS, { executionId, stream: "stderr" }),
+            stdout: truncateOutput(stdoutRaw, maxOutputChars, { executionId, stream: "stdout" }),
+            stderr: truncateOutput(stderrRaw, maxOutputChars, { executionId, stream: "stderr" }),
           },
           {
             headers: {

@@ -2,7 +2,7 @@
 <html lang="vi">
 <head>
   <meta charset="UTF-8" />
-  <title>ChatGPT + Gemini Local Shell</title>
+  <title>ChatGPT + Gemini + DeepSeek Local Shell</title>
   <style>
     :root {
       --bg: #0f172a;
@@ -210,7 +210,7 @@
 </head>
 <body>
   <div class="header">
-    <h2>⚡ Local Shell <span style="font-size:11px; color:var(--text-muted); font-weight:normal;">v1.3.0</span></h2>
+    <h2>⚡ Local Shell <span style="font-size:11px; color:var(--text-muted); font-weight:normal;">v1.4.0</span></h2>
     <span id="healthBadge" class="badge">Checking...</span>
   </div>
 
@@ -249,6 +249,28 @@
         <option value="auto-edit">Auto-Edit</option>
         <option value="full-auto">Full-Auto</option>
         <option value="off">Manual (Tắt Auto)</option>
+      </select>
+    </div>
+    <div class="check-row">
+      <div>
+        <span>Mức ngữ cảnh (Context Level)</span>
+        <small>Lite (gọn) · Balanced (vừa) · Deep (đầy đủ) — dùng khi Copy Prompt</small>
+      </div>
+      <select id="contextLevel" style="background:#0f172a; color:#f8fafc; border:1px solid #334155; border-radius:6px; padding:4px 8px; font-size:12px;">
+        <option value="lite">Lite</option>
+        <option value="balanced">Balanced</option>
+        <option value="deep">Deep</option>
+      </select>
+    </div>
+    <div class="check-row">
+      <div>
+        <span>Chế độ output (Output Mode)</span>
+        <small>Compact (1.500 ký tự) · Standard (32k) · Full (120k)</small>
+      </div>
+      <select id="outputMode" style="background:#0f172a; color:#f8fafc; border:1px solid #334155; border-radius:6px; padding:4px 8px; font-size:12px;">
+        <option value="compact">Compact</option>
+        <option value="standard">Standard</option>
+        <option value="full">Full</option>
       </select>
     </div>
     <div class="check-row">

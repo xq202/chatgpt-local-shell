@@ -1,10 +1,10 @@
-# ⚡ ChatGPT + Gemini Local Shell (Codex Bridge) v1.3.0
+# ⚡ ChatGPT + Gemini Local Shell (Codex Bridge) v1.4.0
 
 > Cầu nối an toàn và hiệu năng cao cho phép **ChatGPT và Google Gemini Web** thực thi các lệnh bash/shell trực tiếp trên máy tính của bạn (tương tự OpenAI Codex / Claude Computer Use), đồng thời tự động nhận diện và gửi lại kết quả terminal cho AI tiếp tục công việc.
 
 ---
 
-## 🌟 Tính Năng Nổi Bật (v1.3.0)
+## 🌟 Tính Năng Nổi Bật (v1.4.0)
 
 - **Web Dashboard Trực Quan**: Truy cập `http://127.0.0.1:19888` để xem trạng thái runner, cấu hình, lịch sử thực thi lệnh và test lệnh tương tác.
 - **Dừng Lệnh Linh Hoạt (Cancel / Kill Process)**: Hỗ trợ nút "Dừng" ngay trên giao diện code block của ChatGPT hoặc Gemini khi lệnh chạy quá lâu hoặc bị treo.
@@ -22,7 +22,12 @@
   - Mọi thay đổi file trong cùng một lượt thực thi (`CLS_SESSION_ID` + `CLS_EXECUTION_ID`) được gom nhóm thành Turn Checkpoint.
   - Nút **`Undo (N)`** tự động xuất hiện trên thanh nổi của Extension khi phiên có file thay đổi, cho phép khôi phục nguyên trạng toàn bộ các file bị sửa hoặc xóa các file mới tạo của lượt gần nhất chỉ với một cú bấm.
 - **Nạp Ngữ Cảnh Dự Án Tự Động (`GET /context`)**:
-  - Bấm **Prompt** trên thanh nổi hoặc popup để sao chép System Prompt kèm sẵn `cwd`, trạng thái Git, cây thư mục 2 cấp và nội dung `AGENTS.md` / `README.md`.
+  - Bấm **Prompt** trên thanh nổi hoặc popup để sao chép System Prompt kèm sẵn `cwd`, trạng thái Git, cây thư mục và nội dung `AGENTS.md` / `README.md`.
+- **Context Manager (v1.4.0) — Phân Tầng Ngữ Cảnh & Nén Output**:
+  - **3 mức ngữ cảnh (`level`)**: `lite` (chỉ L0 + Git status + Handover), `balanced` (mặc định — thêm cây thư mục depth 2 + docs ≤2.500 ký tự), `deep` (cây depth 3 + docs ≤4.000 ký tự + `git diff --stat` + file vừa sửa). Đặt trong popup hoặc truyền `?level=` khi gọi `GET /context`.
+  - **3 chế độ nén output (`outputMode`)**: `compact` (1.500 ký tự), `standard` (32.000 — mặc định), `full` (120.000). Phần vượt ngưỡng được lưu đầy đủ vào `.cls-logs/<executionId>.stdout.log` kèm gợi ý `cls-file read`.
+  - **Session Handover (`POST /handover`)**: Nút **`Handover`** trên thanh nổi mở popover nhập nhanh `Task` / `Next steps`; Runner tự tổng hợp Git branch/status/diff, file đã sửa trong phiên (từ `journal.jsonl`) và 8 lệnh gần nhất để sinh `handoverPrompt`, ghi `.cls-handover.json` và tự copy vào clipboard kèm số token ước lượng — sẵn sàng dán sang cuộc trò chuyện mới.
+  - **Context Stats**: Nhãn `Ctx ~Nt` trên thanh nổi hiển thị minh bạch số ký tự/token mà extension vừa gửi đi (không bao gồm lịch sử phía server ChatGPT/Gemini).
 - **Thanh Điều Khiển Nổi (Draggable Floating Pill)**:
   - Hiển thị trạng thái kết nối Online/Offline, bộ chọn chế độ quyền (`Read-Only` / `Auto-Edit` / `Full-Auto`), bộ đếm `Step X/Max`, nút `Undo (N)`, Copy Prompt + Context và mở Web Dashboard.
 - **Hỗ Trợ Đa Ngôn Ngữ Block**: Nhận diện `shell-exec`, `bash`, `sh`, `zsh`, `shell`, `terminal`, `console`.
@@ -65,7 +70,7 @@ bun run dev
 Server sẽ in ra thông tin:
 ```text
 ======================================================
-🚀 [chatgpt-local-shell v1.3.0] Runner started!
+🚀 [chatgpt-local-shell v1.4.0] Runner started!
 🌐 Dashboard:    http://127.0.0.1:19888
 📂 Allowed Root: /home/username/Projects
 🔑 Auth Token:   fef03a72472020dd841a4093de4e2928c1cc013c9c0de700
@@ -153,12 +158,14 @@ Runner tự động thêm `scripts/` vào `PATH` khi chạy lệnh, giúp AI đ�
 | `GET` | `/` | Không | Web Dashboard trực quan |
 | `GET` | `/health` | Không | Kiểm tra trạng thái server, port, phiên bản |
 | `GET` | `/info` | Có | Thông tin hệ điều hành, user, danh sách thư mục con trong `ALLOWED_ROOT` |
-| `GET` | `/context` | Có | Lấy ngữ cảnh dự án (`cwd`, nhánh & trạng thái Git, cây thư mục, `AGENTS.md`/`README.md`) |
+| `GET` | `/context` | Có | Lấy ngữ cảnh dự án theo tầng (`?level=lite\|balanced\|deep`, mặc định `balanced`), trả kèm `estimatedChars`/`estimatedTokens` và `handover` |
+| `GET` | `/handover` | Có | Đọc bản bàn giao gần nhất của dự án (`.cls-handover.json`) nếu có, kèm `handoverPrompt` |
+| `POST` | `/handover` | Có | Tạo bản bàn giao phiên (`{ sessionId?, cwd?, task?, summary?, nextSteps? }`) từ dữ liệu thật (Git, file đã sửa, lệnh gần nhất), ghi `.cls-handover.json` và trả `handoverPrompt` |
 | `GET` / `DELETE` | `/session` | Có | Xem hoặc đặt lại trạng thái thư mục làm việc (`cwd`) của phiên chat |
 | `GET` | `/checkpoint` | Có | Kiểm tra số lượt sửa file (`turnCount`) và danh sách file đã thay đổi trong phiên |
 | `POST` | `/checkpoint/rollback` | Có | Hoàn tác toàn bộ thay đổi của lượt gần nhất (`scope: "last"`) hoặc cả phiên (`scope: "all"`) |
 | `GET` | `/history` | Có | Danh sách các lệnh đã thực thi gần nhất |
-| `POST` | `/exec` | Có | Thực thi lệnh bash (`{ command, cwd?, sessionId?, timeoutMs?, executionId?, force? }`) |
+| `POST` | `/exec` | Có | Thực thi lệnh bash (`{ command, cwd?, sessionId?, timeoutMs?, executionId?, force?, outputMode? }`); `outputMode` = `compact\|standard\|full` (hoặc header `X-Output-Mode`) |
 | `POST` | `/cancel` | Có | Hủy tiến trình đang chạy (`{ executionId }`) |
 ---
 

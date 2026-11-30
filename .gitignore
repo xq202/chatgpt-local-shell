@@ -11,6 +11,7 @@ bun.lockb
 # Archive & temporary
 archive/
 .cls-backups/
+.cls-handover.json
 *.log
 *.bak
 

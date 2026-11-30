@@ -8,6 +8,8 @@ const DEFAULT_CONFIG = {
   autoSend: true,
   stopOnError: false,
   maxAutoRuns: 10,
+  contextLevel: "balanced",
+  outputMode: "standard",
 };
 
 function getEffectivePermissionMode(cfg) {
@@ -91,6 +93,8 @@ document.addEventListener("DOMContentLoaded", async () => {
   const tokenInput = document.getElementById("token");
   const cwdInput = document.getElementById("cwd");
   const permissionModeSelect = document.getElementById("permissionMode");
+  const contextLevelSelect = document.getElementById("contextLevel");
+  const outputModeSelect = document.getElementById("outputMode");
   const autoSendInput = document.getElementById("autoSend");
   const stopOnErrorInput = document.getElementById("stopOnError");
   const maxAutoRunsInput = document.getElementById("maxAutoRuns");
@@ -100,6 +104,8 @@ document.addEventListener("DOMContentLoaded", async () => {
   tokenInput.value = cfg.token || "";
   cwdInput.value = cfg.cwd || "";
   permissionModeSelect.value = getEffectivePermissionMode(cfg);
+  contextLevelSelect.value = ["lite", "balanced", "deep"].includes(cfg.contextLevel) ? cfg.contextLevel : "balanced";
+  outputModeSelect.value = ["compact", "standard", "full"].includes(cfg.outputMode) ? cfg.outputMode : "standard";
   autoSendInput.checked = Boolean(cfg.autoSend);
   stopOnErrorInput.checked = Boolean(cfg.stopOnError);
   maxAutoRunsInput.value = Number(cfg.maxAutoRuns) || 10;
@@ -158,6 +164,8 @@ document.addEventListener("DOMContentLoaded", async () => {
       token: tokenInput.value.trim(),
       cwd: cwdInput.value.trim(),
       ...modeFlags,
+      contextLevel: contextLevelSelect.value,
+      outputMode: outputModeSelect.value,
       autoSend: autoSendInput.checked,
       stopOnError: stopOnErrorInput.checked,
       maxAutoRuns: Math.min(Math.max(Number(maxAutoRunsInput.value) || 10, 1), 50),
@@ -180,6 +188,7 @@ document.addEventListener("DOMContentLoaded", async () => {
       try {
         const params = new URLSearchParams();
         if (cwd) params.set("cwd", cwd);
+        params.set("level", contextLevelSelect.value || "balanced");
         const res = await fetch(`${baseUrl}/context?${params.toString()}`, {
           headers: { Authorization: `Bearer ${token}` },
         });

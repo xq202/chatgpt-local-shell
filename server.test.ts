@@ -44,7 +44,7 @@ describe("ChatGPT Local Shell Runner Server", () => {
     expect(res.status).toBe(200);
     const data = await res.json();
     expect(data.ok).toBe(true);
-    expect(data.version).toBe("1.3.0");
+    expect(data.version).toBe("1.4.0");
     expect(data.port).toBe(PORT);
   });
 
@@ -132,7 +132,7 @@ describe("ChatGPT Local Shell Runner Server", () => {
     expect(res.status).toBe(200);
     const data = await res.json();
     expect(data.ok).toBe(true);
-    expect(data.version).toBe("1.3.0");
+    expect(data.version).toBe("1.4.0");
     expect(data.platform).toBeDefined();
     expect(Array.isArray(data.subdirs)).toBe(true);
   });
@@ -305,7 +305,7 @@ describe("ChatGPT Local Shell Runner Server", () => {
     expect(data.git.isGit).toBe(true);
     expect(typeof data.git.branch).toBe("string");
     expect(["AGENTS.md", "README.md"]).toContain(data.guide?.fileName);
-    expect(data.formatted).toContain("--- Ngữ cảnh dự án hiện tại ---");
+    expect(data.formatted).toContain("--- Ngữ cảnh dự án hiện tại (Context Level: BALANCED) ---");
   });
 
   test("cls-file should auto-snapshot on write/patch and support history + undo", async () => {
@@ -571,6 +571,83 @@ describe("ChatGPT Local Shell Runner Server", () => {
     } finally {
       if (fs.existsSync(file1Abs)) fs.unlinkSync(file1Abs);
       if (fs.existsSync(file2Abs)) fs.unlinkSync(file2Abs);
+    }
+  });
+
+  test("Context Manager: GET /context levels, POST /handover & compact outputMode", async () => {
+    const sessionId = `test-ctx-session-${Date.now()}`;
+    const handoverPath = path.join(process.cwd(), ".cls-handover.json");
+    const backupHandover = fs.existsSync(handoverPath)
+      ? fs.readFileSync(handoverPath, "utf-8")
+      : null;
+
+    try {
+      // 1. Compact outputMode truncates long stdout around ~1500 chars
+      const execRes = await fetch(`${BASE_URL}/exec`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${TEST_TOKEN}`,
+          "X-Session-Id": sessionId,
+        },
+        body: JSON.stringify({
+          sessionId,
+          outputMode: "compact",
+          command: "bun -e 'console.log(\"A\".repeat(4000))'",
+        }),
+      });
+      const execData = await execRes.json();
+      expect(execData.ok).toBe(true);
+      expect(execData.outputMode).toBe("compact");
+      expect(execData.stdout.length).toBeLessThan(2200);
+      expect(execData.stdout).toContain("smart-truncated");
+
+      // 2. Create Handover snapshot
+      const hoRes = await fetch(`${BASE_URL}/handover`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${TEST_TOKEN}`,
+          "X-Session-Id": sessionId,
+        },
+        body: JSON.stringify({
+          sessionId,
+          task: "Implement v1.4.0 Context Manager",
+          summary: "Added backend context levels and handover endpoints",
+          nextSteps: ["Update popup UI", "Add Handover pill button"],
+        }),
+      });
+      const hoData = await hoRes.json();
+      expect(hoData.ok).toBe(true);
+      expect(hoData.handover.task).toBe("Implement v1.4.0 Context Manager");
+      expect(hoData.handoverPrompt).toContain("Implement v1.4.0 Context Manager");
+      expect(hoData.estimatedTokens).toBeGreaterThan(20);
+
+      // 3. Compare lite vs deep context levels
+      const liteRes = await fetch(
+        `${BASE_URL}/context?level=lite&sessionId=${encodeURIComponent(sessionId)}`,
+        { headers: { Authorization: `Bearer ${TEST_TOKEN}` } }
+      );
+      const liteData = await liteRes.json();
+      expect(liteData.ok).toBe(true);
+      expect(liteData.level).toBe("lite");
+      expect(liteData.tree).toBe("");
+      expect(liteData.formatted).toContain("Implement v1.4.0 Context Manager");
+
+      const deepRes = await fetch(
+        `${BASE_URL}/context?level=deep&sessionId=${encodeURIComponent(sessionId)}`,
+        { headers: { Authorization: `Bearer ${TEST_TOKEN}` } }
+      );
+      const deepData = await deepRes.json();
+      expect(deepData.ok).toBe(true);
+      expect(deepData.level).toBe("deep");
+      expect(deepData.estimatedTokens).toBeGreaterThan(liteData.estimatedTokens);
+    } finally {
+      if (backupHandover !== null) {
+        fs.writeFileSync(handoverPath, backupHandover, "utf-8");
+      } else if (fs.existsSync(handoverPath)) {
+        fs.unlinkSync(handoverPath);
+      }
     }
   });
 });
