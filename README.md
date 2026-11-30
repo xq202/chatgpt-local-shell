@@ -55,27 +55,43 @@ flowchart LR
 
 ### 1. Khởi động Local Runner Server
 
-Yêu cầu máy tính đã cài đặt [Bun](https://bun.sh) (`curl -fsSL https://bun.sh/install | bash`). Trên Linux/macOS, script `./start.sh` cũng sẽ tự động cài đặt Bun nếu máy chưa có.
+#### Trên Linux / macOS
+Yêu cầu [Bun](https://bun.sh) (`curl -fsSL https://bun.sh/install | bash`). Script `./start.sh` sẽ tự động cài đặt Bun nếu máy chưa có.
 
 ```bash
-# Clone hoặc điều hướng vào thư mục dự án
+# Điều hướng vào thư mục dự án
 cd ~/Projects/chatgpt-local-shell
 
-# Khởi chạy server trực tiếp
-bun run start
+# Khởi chạy trực tiếp trên terminal
+bun run start        # Hoặc: bun run dev (tự reload khi sửa code)
 
-# Hoặc chế độ dev (tự reload khi sửa code)
-bun run dev
-
-# Hoặc dùng script quản lý tiến trình (Linux/macOS; Windows dùng start.bat)
-./start.sh start     # Chạy ngầm (daemon)
+# Hoặc dùng script quản lý tiến trình chạy ngầm (daemon)
+./start.sh start     # Khởi động ngầm
 ./start.sh status    # Kiểm tra trạng thái & PID
 ./start.sh token     # In nhanh Bearer Token
 ./start.sh logs      # Xem log trực tiếp
 ./start.sh stop      # Dừng server
 ```
 
-> **Cấu hình tùy chọn (`.env`)**: Bạn có thể sao chép `.env.example` thành `.env` để tùy chỉnh `HOST` (mặc định `127.0.0.1`), `PORT` (mặc định `19888`), `ALLOWED_ROOT` (mặc định `~/Projects`) hoặc cố định `SHELL_RUNNER_TOKEN`.
+#### Trên Windows (CMD / PowerShell)
+Yêu cầu [Bun](https://bun.sh) (`powershell -c "irm bun.sh/install.ps1 | iex"`). Script `start.bat` cũng tự động cài Bun nếu chưa có trên máy (có thể nhấp đúp trực tiếp `start.bat` trong File Explorer để chạy ngầm).
+
+```bat
+:: Điều hướng vào thư mục dự án
+cd %USERPROFILE%\Projects\chatgpt-local-shell
+
+:: Khởi chạy trực tiếp trên terminal
+bun run start
+
+:: Hoặc dùng script quản lý tiến trình chạy ngầm
+start.bat start      :: Khởi động ngầm (hoặc chạy trực tiếp start.bat)
+start.bat status     :: Kiểm tra trạng thái & PID
+start.bat token      :: In nhanh Bearer Token
+start.bat logs       :: Xem log trực tiếp (PowerShell Get-Content -Wait)
+start.bat stop       :: Dừng server
+```
+
+> **Cấu hình tùy chọn (`.env`)**: Sao chép `.env.example` thành `.env` để tùy chỉnh `HOST` (mặc định `127.0.0.1`), `PORT` (mặc định `19888`), `ALLOWED_ROOT` (mặc định `~/Projects` hoặc `%USERPROFILE%\Projects`) hoặc cố định `SHELL_RUNNER_TOKEN`.
 
 Server sẽ in ra thông tin:
 ```text
