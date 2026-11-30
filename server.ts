@@ -125,13 +125,56 @@ function resolveSafeCwd(requestedCwd?: string): string {
   return real;
 }
 
-function truncateOutput(text: string, maxLen = MAX_OUTPUT_CHARS): string {
+const LOGS_DIR = path.join(ALLOWED_ROOT, ".cls-logs");
+const MAX_LOG_FILES = 50;
+
+function persistFullOutputLog(executionId: string, stream: "stdout" | "stderr", fullText: string): string | null {
+  try {
+    fs.mkdirSync(LOGS_DIR, { recursive: true });
+    const fileName = `${executionId}.${stream}.log`;
+    const fullPath = path.join(LOGS_DIR, fileName);
+    fs.writeFileSync(fullPath, fullText, "utf-8");
+
+    // Prune oldest logs beyond MAX_LOG_FILES
+    const entries = fs
+      .readdirSync(LOGS_DIR)
+      .filter((f) => f.endsWith(".log"))
+      .map((f) => ({ name: f, mtime: fs.statSync(path.join(LOGS_DIR, f)).mtimeMs }))
+      .sort((a, b) => a.mtime - b.mtime);
+
+    while (entries.length > MAX_LOG_FILES) {
+      const oldest = entries.shift()!;
+      try { fs.unlinkSync(path.join(LOGS_DIR, oldest.name)); } catch {}
+    }
+
+    return path.relative(ALLOWED_ROOT, fullPath).replace(/\\/g, "/");
+  } catch {
+    return null;
+  }
+}
+
+function truncateOutput(
+  text: string,
+  maxLen = MAX_OUTPUT_CHARS,
+  context?: { executionId: string; stream: "stdout" | "stderr" }
+): string {
   if (text.length <= maxLen) return text;
-  const headLen = Math.floor(maxLen * 0.55);
-  const tailLen = Math.floor(maxLen * 0.40);
+  const headLen = Math.floor(maxLen * 0.50);
+  const tailLen = Math.floor(maxLen * 0.42);
   const head = text.slice(0, headLen);
   const tail = text.slice(-tailLen);
-  return `${head}\n\n... [truncated ${text.length - (headLen + tailLen)} chars] ...\n\n${tail}`;
+  const omittedChars = text.length - (headLen + tailLen);
+  const totalLines = text.split("\n").length;
+
+  let logHint = "";
+  if (context) {
+    const savedRelPath = persistFullOutputLog(context.executionId, context.stream, text);
+    if (savedRelPath) {
+      logHint = `\nFull ${context.stream} (${totalLines} lines) saved to: ${savedRelPath} (inspect with: cls-file read "${ALLOWED_ROOT.replace(/\\/g, "/")}/${savedRelPath}" 1 250)`;
+    }
+  }
+
+  return `${head}\n\n... [smart-truncated ${omittedChars} chars of ${text.length} total chars${logHint}] ...\n\n${tail}`;
 }
 
 // Dangerous command patterns prevention
@@ -1300,8 +1343,8 @@ Bun.serve({
             timedOut,
             cwd: finalCwd,
             durationMs,
-            stdout: truncateOutput(stdoutRaw),
-            stderr: truncateOutput(stderrRaw),
+            stdout: truncateOutput(stdoutRaw, MAX_OUTPUT_CHARS, { executionId, stream: "stdout" }),
+            stderr: truncateOutput(stderrRaw, MAX_OUTPUT_CHARS, { executionId, stream: "stderr" }),
           },
           {
             headers: {

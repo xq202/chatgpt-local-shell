@@ -495,16 +495,250 @@ function baseIsBinary(filePath: string): boolean {
   return [".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".zip", ".gz", ".pdf", ".woff", ".woff2", ".ttf"].includes(ext);
 }
 
+interface OutlineSymbol {
+  line: number;
+  kind: string;
+  signature: string;
+}
+
+function extractOutlineSymbols(lines: string[], ext: string): OutlineSymbol[] {
+  const symbols: OutlineSymbol[] = [];
+  const isPython = ext === ".py";
+  const isGo = ext === ".go";
+  const isRust = ext === ".rs";
+  const isMarkdown = ext === ".md" || ext === ".mdx";
+
+  for (let i = 0; i < lines.length; i++) {
+    const rawLine = lines[i];
+    const trimmed = rawLine.trim();
+    if (!trimmed || trimmed.startsWith("//") || trimmed.startsWith("/*") || trimmed.startsWith("*")) {
+      continue;
+    }
+
+    const lineNum = i + 1;
+
+    if (isMarkdown) {
+      const mdMatch = trimmed.match(/^(#{1,4})\s+(.+)$/);
+      if (mdMatch) {
+        symbols.push({ line: lineNum, kind: `h${mdMatch[1].length}`, signature: mdMatch[2].trim() });
+      }
+      continue;
+    }
+
+    if (isPython) {
+      const pyMatch = rawLine.match(/^(\s*)(async\s+def|def|class)\s+([a-zA-Z0-9_]+[^:]*)/);
+      if (pyMatch) {
+        const indent = pyMatch[1].length > 0 ? "  " : "";
+        symbols.push({
+          line: lineNum,
+          kind: pyMatch[2].includes("class") ? "class" : "def",
+          signature: `${indent}${pyMatch[2]} ${pyMatch[3].trim()}`,
+        });
+      }
+      continue;
+    }
+
+    if (isGo) {
+      const goMatch = trimmed.match(/^(func\s+(?:\([^)]+\)\s*)?[a-zA-Z0-9_]+\s*\([^)]*\)[^{]*|type\s+[a-zA-Z0-9_]+\s+(?:struct|interface))/);
+      if (goMatch) {
+        symbols.push({
+          line: lineNum,
+          kind: trimmed.startsWith("type ") ? "type" : "func",
+          signature: goMatch[1].trim(),
+        });
+      }
+      continue;
+    }
+
+    if (isRust) {
+      const rsMatch = trimmed.match(/^(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(fn|struct|enum|trait|impl|mod)\s+([^{;]+)/);
+      if (rsMatch) {
+        symbols.push({
+          line: lineNum,
+          kind: rsMatch[1],
+          signature: `${rsMatch[1]} ${rsMatch[2].trim()}`,
+        });
+      }
+      continue;
+    }
+
+    // JS / TS / JSX / TSX / general C-like declarations
+    const declMatch = rawLine.match(
+      /^(\s*)(?:export\s+(?:default\s+)?)?(?:declare\s+)?(?:abstract\s+)?(?:async\s+)?(class|interface|type|enum|function\*?)\s+([a-zA-Z0-9_$]+(?:<[^>]+>)?(?:\s*\([^)]*\))?)/
+    );
+    if (declMatch) {
+      const indent = declMatch[1].length > 0 ? "  " : "";
+      symbols.push({
+        line: lineNum,
+        kind: declMatch[2],
+        signature: `${indent}${declMatch[2]} ${declMatch[3].trim()}`,
+      });
+      continue;
+    }
+
+    // Top-level const arrow functions
+    const constFnMatch = rawLine.match(
+      /^(?:export\s+)?const\s+([a-zA-Z0-9_$]+)\s*(?::[^=]+)?=\s*(?:async\s*)?(?:\([^)]*\)|[a-zA-Z0-9_$]+)\s*=>/
+    );
+    if (constFnMatch) {
+      symbols.push({
+        line: lineNum,
+        kind: "fn",
+        signature: `const ${constFnMatch[1]} = (...) =>`,
+      });
+      continue;
+    }
+
+    // Class methods (indented 2 or 4 spaces)
+    const methodMatch = rawLine.match(
+      /^(\s{2,4})(?:public|private|protected|static|readonly|async|get|set|\s)*([a-zA-Z0-9_$]+)\s*(?:<[^>]+>)?\s*\(([^)]*)\)\s*(?::\s*[^{;]+)?\s*\{/
+    );
+    if (methodMatch) {
+      const name = methodMatch[2];
+      if (!["if", "for", "while", "switch", "catch", "constructor", "return", "typeof"].includes(name)) {
+        symbols.push({
+          line: lineNum,
+          kind: "method",
+          signature: `  ${name}(${methodMatch[3].trim()})`,
+        });
+      }
+    }
+  }
+
+  return symbols;
+}
+
+function cmdOutline(args: string[]): void {
+  const fileArg = args[0];
+  if (!fileArg) {
+    throw new Error("Usage: cls-file outline <path>");
+  }
+  const filePath = resolveTargetPath(fileArg, true);
+  const stat = fs.statSync(filePath);
+  if (!stat.isFile()) {
+    throw new Error(`Not a file: ${fileArg}`);
+  }
+  const content = fs.readFileSync(filePath, "utf-8");
+  const lines = splitLines(content);
+  const ext = path.extname(filePath).toLowerCase();
+  const rel = path.relative(process.cwd(), filePath) || fileArg;
+
+  if (lines.length === 0) {
+    console.log(`Outline: ${rel} (empty, 0 lines)`);
+    return;
+  }
+
+  const symbols = extractOutlineSymbols(lines, ext);
+  console.log(`Outline: ${rel} (${lines.length} lines, ${symbols.length} symbol(s))`);
+  if (symbols.length === 0) {
+    console.log("  (no top-level symbols detected; use `cls-file read` to inspect content)");
+    return;
+  }
+
+  const padWidth = String(lines.length).length;
+  for (const sym of symbols) {
+    console.log(`  L${String(sym.line).padStart(padWidth, " ")} | [${sym.kind}] ${sym.signature}`);
+  }
+}
+
+async function cmdMultiPatch(args: string[]): Promise<void> {
+  const flags = new Set(args.filter((a) => a.startsWith("--")));
+  const replaceAll = flags.has("--all");
+  const stdinText = await readStdin();
+  if (!stdinText.trim()) {
+    throw new Error(
+      "Empty stdin. Format:\n=== FILE: path/to/file1 ===\n<<<<<<< SEARCH\nold\n=======\nnew\n>>>>>>> REPLACE"
+    );
+  }
+
+  const normalized = stdinText.replace(/\r\n/g, "\n");
+  const fileHeaderRegex = /^=== FILE:\s*(.+?)\s*===$/gm;
+  const headers: Array<{ fileArg: string; headerStart: number; bodyStart: number }> = [];
+  let m: RegExpExecArray | null;
+  while ((m = fileHeaderRegex.exec(normalized)) !== null) {
+    headers.push({
+      fileArg: m[1].trim(),
+      headerStart: m.index,
+      bodyStart: m.index + m[0].length,
+    });
+  }
+
+  if (headers.length === 0) {
+    throw new Error(
+      "No `=== FILE: <path> ===` sections found on stdin. Use `cls-file patch <path>` for a single file."
+    );
+  }
+
+  interface PlannedFileWrite {
+    fileArg: string;
+    filePath: string;
+    output: string;
+    summary: string[];
+  }
+
+  const planned: PlannedFileWrite[] = [];
+
+  for (let idx = 0; idx < headers.length; idx++) {
+    const current = headers[idx];
+    const nextStart = idx + 1 < headers.length ? headers[idx + 1].headerStart : normalized.length;
+    const sectionBody = normalized.slice(current.bodyStart, nextStart);
+    const blocks = parsePatchBlocks(sectionBody);
+    const filePath = resolveTargetPath(current.fileArg, true);
+    const raw = fs.readFileSync(filePath, "utf-8");
+    const usesCrlf = raw.includes("\r\n");
+    let working = raw.replace(/\r\n/g, "\n");
+    const summary: string[] = [];
+
+    for (let i = 0; i < blocks.length; i++) {
+      const { search, replace } = blocks[i];
+      if (search === "") {
+        throw new Error(`[${current.fileArg}] Block #${i + 1}: SEARCH section cannot be empty.`);
+      }
+      const occurrences = findLineNumbersOfOccurrences(working, search);
+      if (occurrences.length === 0) {
+        throw new Error(
+          `[${current.fileArg}] Block #${i + 1}: SEARCH text not found. Verify exact content with \`cls-file read\`.`
+        );
+      }
+      if (occurrences.length > 1 && !replaceAll) {
+        throw new Error(
+          `[${current.fileArg}] Block #${i + 1}: SEARCH text matched ${occurrences.length} locations (lines ${occurrences.join(", ")}). Include surrounding lines or pass --all.`
+        );
+      }
+
+      if (replaceAll) {
+        working = working.split(search).join(replace);
+        summary.push(`block #${i + 1} (${occurrences.length}x)`);
+      } else {
+        const pos = working.indexOf(search);
+        working = working.slice(0, pos) + replace + working.slice(pos + search.length);
+        summary.push(`block #${i + 1} at L${occurrences[0]}`);
+      }
+    }
+
+    const output = usesCrlf ? working.replace(/\n/g, "\r\n") : working;
+    planned.push({ fileArg: current.fileArg, filePath, output, summary });
+  }
+
+  for (const item of planned) {
+    saveSnapshot(item.filePath, "multi-patch");
+    atomicWrite(item.filePath, item.output);
+    console.log(`Patched ${path.relative(process.cwd(), item.filePath) || item.fileArg}: ${item.summary.join(", ")}`);
+  }
+}
+
 function printHelp(): void {
   console.log(`cls-file - Safe file helper for chatgpt-local-shell (ALLOWED_ROOT: ${ALLOWED_ROOT})
 
 Commands:
   cls-file read <path>[:start-end] [start] [end]   Read file with line numbers
+  cls-file outline <path>                          List functions, classes, and symbols with line numbers
   cls-file search <pattern> [path] [--regex]       Search text/regex across files
-  cls-file patch <path> [--all] <<\x27EOF\x27            Apply exact SEARCH/REPLACE block(s)
+  cls-file patch <path> [--all] <<'EOF'            Apply exact SEARCH/REPLACE block(s)
+  cls-file multi-patch [--all] <<'EOF'             Apply SEARCH/REPLACE across multiple === FILE: <path> === sections
   cls-file replace-lines <path> <start> <end>      Replace inclusive 1-based line range
-  cls-file write <path> <<\x27EOF\x27                    Create or overwrite file atomically
-  cls-file append <path> <<\x27EOF\x27                   Append lines to file
+  cls-file write <path> <<'EOF'                    Create or overwrite file atomically
+  cls-file append <path> <<'EOF'                   Append lines to file
   cls-file history <path>                          List automatic backup snapshots
   cls-file undo <path> [snapshotId]                Restore file to previous snapshot`);
 }
@@ -516,9 +750,17 @@ async function main(): Promise<void> {
     case "r":
       cmdRead(rest);
       break;
+    case "outline":
+    case "o":
+      cmdOutline(rest);
+      break;
     case "patch":
     case "p":
       await cmdPatch(rest);
+      break;
+    case "multi-patch":
+    case "mp":
+      await cmdMultiPatch(rest);
       break;
     case "replace-lines":
     case "rl":

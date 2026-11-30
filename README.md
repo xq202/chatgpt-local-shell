@@ -100,9 +100,11 @@ ls -la
 ~~~
 
 Công cụ thao tác file có sẵn (ưu tiên dùng thay vì sed/awk/bun -e):
+- `cls-file outline <path>` : xem nhanh danh sách class, function, interface, type kèm số dòng
 - `cls-file read <path> [start] [end]` : đọc file kèm số dòng (mặc định tối đa 250 dòng/lần)
 - `cls-file search <pattern> [path]` : tìm chuỗi/regex trong thư mục
 - `cls-file patch <path> <<'EOF'` : sửa chính xác theo khối `<<<<<<< SEARCH ... ======= ... >>>>>>> REPLACE`
+- `cls-file multi-patch <<'EOF'` : sửa đồng thời nhiều file qua các mục `=== FILE: <path> ===`
 - `cls-file replace-lines <path> <start> <end> <<'EOF'` : thay thế khoảng dòng
 - `cls-file write <path> <<'EOF'` : tạo mới hoặc ghi đè file an toàn
 - `cls-file undo <path>` / `cls-file history <path>` : hoàn tác thay đổi gần nhất hoặc xem lịch sử backup
@@ -124,9 +126,11 @@ Runner tự động thêm `scripts/` vào `PATH` khi chạy lệnh, giúp AI đ�
 
 | Lệnh | Chức Năng |
 |---|---|
+| `cls-file outline <path>` | Trích xuất cấu trúc `class`, `interface`, `type`, `function`, `method` kèm số dòng |
 | `cls-file read <path> [start] [end]` | Đọc file kèm số dòng (hỗ trợ cú pháp `<path>:start-end`, mặc định tối đa 250 dòng/lần) |
 | `cls-file search <pattern> [path] [--regex]` | Tìm chuỗi hoặc biểu thức chính quy trong thư mục (bỏ qua `.git`, `node_modules`) |
 | `cls-file patch <path> [--all] <<'EOF'` | Áp dụng khối `<<<<<<< SEARCH` / `=======` / `>>>>>>> REPLACE` chính xác và ghi file nguyên tử |
+| `cls-file multi-patch [--all] <<'EOF'` | Áp dụng đồng thời nhiều khối SEARCH/REPLACE trên nhiều file (`=== FILE: <path> ===`) |
 | `cls-file replace-lines <path> <start> <end> <<'EOF'` | Thay thế khoảng dòng từ `start` đến `end` |
 | `cls-file write <path> <<'EOF'` | Tạo mới hoặc ghi đè file nguyên tử (tự chụp snapshot trước khi ghi) |
 | `cls-file append <path> <<'EOF'` | Nối thêm nội dung vào cuối file (tự chụp snapshot trước khi ghi) |

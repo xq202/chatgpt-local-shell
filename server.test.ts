@@ -387,4 +387,83 @@ describe("ChatGPT Local Shell Runner Server", () => {
       if (fs.existsSync(tmpAbs)) fs.unlinkSync(tmpAbs);
     }
   });
+
+  test("cls-file outline and multi-patch should extract symbols and patch multiple files atomically", async () => {
+    const fileA = ".tmp-mp-a.ts";
+    const fileB = ".tmp-mp-b.ts";
+    const absA = path.join(process.cwd(), fileA);
+    const absB = path.join(process.cwd(), fileB);
+
+    try {
+      fs.writeFileSync(absA, "export interface UserConfig {\n  name: string;\n}\n\nexport function greet(u: UserConfig) {\n  return u.name;\n}\n", "utf-8");
+      fs.writeFileSync(absB, "import { greet } from './.tmp-mp-a';\nconst msg = greet({ name: 'Alice' });\n", "utf-8");
+
+      const outlineRes = await fetch(`${BASE_URL}/exec`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${TEST_TOKEN}`,
+        },
+        body: JSON.stringify({ command: `cls-file outline ${fileA}` }),
+      });
+      const outlineData = await outlineRes.json();
+      expect(outlineData.ok).toBe(true);
+      expect(outlineData.stdout).toContain("[interface] interface UserConfig");
+      expect(outlineData.stdout).toContain("[function] function greet(u: UserConfig)");
+
+      const mpCmd = [
+        "cls-file multi-patch <<'EOF'",
+        `=== FILE: ${fileA} ===`,
+        "<<<<<<< SEARCH",
+        "  name: string;",
+        "=======",
+        "  name: string;\n  role: string;",
+        ">>>>>>> REPLACE",
+        `=== FILE: ${fileB} ===`,
+        "<<<<<<< SEARCH",
+        "const msg = greet({ name: 'Alice' });",
+        "=======",
+        "const msg = greet({ name: 'Alice', role: 'admin' });",
+        ">>>>>>> REPLACE",
+        "EOF",
+      ].join("\n");
+
+      const mpRes = await fetch(`${BASE_URL}/exec`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${TEST_TOKEN}`,
+        },
+        body: JSON.stringify({ command: mpCmd }),
+      });
+      const mpData = await mpRes.json();
+      expect(mpData.ok).toBe(true);
+      expect(fs.readFileSync(absA, "utf-8")).toContain("role: string;");
+      expect(fs.readFileSync(absB, "utf-8")).toContain("role: 'admin'");
+    } finally {
+      if (fs.existsSync(absA)) fs.unlinkSync(absA);
+      if (fs.existsSync(absB)) fs.unlinkSync(absB);
+    }
+  });
+
+  test("Smart Output Truncation should persist full stdout to .cls-logs and include cls-file read hint", async () => {
+    const res = await fetch(`${BASE_URL}/exec`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${TEST_TOKEN}`,
+      },
+      body: JSON.stringify({
+        command: `bun -e "console.log('LINE_START'); console.log('X'.repeat(40000)); console.log('LINE_END');"`,
+      }),
+    });
+    expect(res.status).toBe(200);
+    const data = await res.json();
+    expect(data.ok).toBe(true);
+    expect(data.stdout).toContain("LINE_START");
+    expect(data.stdout).toContain("LINE_END");
+    expect(data.stdout).toContain("smart-truncated");
+    expect(data.stdout).toContain(".cls-logs/");
+    expect(data.stdout).toContain("cls-file read");
+  });
 });

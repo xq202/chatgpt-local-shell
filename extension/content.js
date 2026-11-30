@@ -22,9 +22,11 @@ ls -la
 \`\`\`
 
 Công cụ thao tác file có sẵn (ưu tiên dùng thay vì sed/awk/bun -e):
+- \`cls-file outline <path>\` : xem nhanh danh sách class, function, interface, type kèm số dòng
 - \`cls-file read <path> [start] [end]\` : đọc file kèm số dòng (mặc định tối đa 250 dòng/lần)
 - \`cls-file search <pattern> [path]\` : tìm chuỗi/regex trong thư mục
 - \`cls-file patch <path> <<'EOF'\` : sửa chính xác theo khối \`<<<<<<< SEARCH ... ======= ... >>>>>>> REPLACE\`
+- \`cls-file multi-patch <<'EOF'\` : sửa đồng thời nhiều file qua các mục \`=== FILE: <path> ===\`
 - \`cls-file replace-lines <path> <start> <end> <<'EOF'\` : thay thế khoảng dòng
 - \`cls-file write <path> <<'EOF'\` : tạo mới hoặc ghi đè file an toàn
 - \`cls-file undo <path>\` / \`cls-file history <path>\` : hoàn tác thay đổi gần nhất hoặc xem lịch sử backup
