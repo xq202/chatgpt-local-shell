@@ -178,8 +178,27 @@ Quy tắc:
       selection.removeAllRanges();
       selection.addRange(range);
 
-      const inserted = document.execCommand("insertText", false, text);
-      if (!inserted) {
+      let inserted = false;
+      try {
+        inserted = document.execCommand("insertText", false, text);
+      } catch {}
+
+      if (!inserted || !normalize(readEditor())) {
+        // Fallback: simulate paste via ClipboardEvent for ProseMirror
+        try {
+          const dt = new DataTransfer();
+          dt.setData("text/plain", text);
+          const pasteEvt = new ClipboardEvent("paste", {
+            bubbles: true,
+            cancelable: true,
+            clipboardData: dt,
+          });
+          editor.dispatchEvent(pasteEvt);
+        } catch {}
+      }
+
+      if (!normalize(readEditor())) {
+        editor.textContent = text;
         editor.dispatchEvent(
           new InputEvent("input", {
             bubbles: true,
@@ -190,14 +209,16 @@ Quy tắc:
       }
     }
 
-    await new Promise((resolve) => setTimeout(resolve, 150));
+    await new Promise((resolve) => setTimeout(resolve, 200));
 
-    const expected = normalize(text);
-    if (!editor.isConnected || normalize(readEditor()) !== expected) {
+    const currentNormalized = normalize(readEditor());
+    // ProseMirror may auto-format markdown fences (```text), so check the stable marker
+    // rather than requiring an exact character-for-character match of the raw fence string.
+    if (!editor.isConnected || !currentNormalized.includes("[Local Shell Result]")) {
       return {
         ok: false,
         sent: false,
-        reason: "Đã thử chèn nhưng nội dung composer không khớp kết quả.",
+        reason: "Đã thử chèn nhưng nội dung composer không chứa kết quả shell.",
       };
     }
 
@@ -209,10 +230,59 @@ Quy tắc:
       };
     }
 
+    const findSendButton = () => {
+      const scope = editor.closest("form") || document;
+      const selectors = [
+        'button[data-testid="send-button"]',
+        'button[data-testid="composer-send-button"]',
+        "button#composer-submit-button",
+        'button[aria-label*="Send" i]',
+        'button[aria-label*="Gửi" i]',
+        'button[type="submit"]',
+      ];
+
+      for (const selector of selectors) {
+        const candidates = [...scope.querySelectorAll(selector)];
+        for (const btn of candidates) {
+          const label = (btn.getAttribute("aria-label") || "").toLowerCase();
+          if (label.includes("voice") || label.includes("dictate") || label.includes("stop")) {
+            continue;
+          }
+          const rect = btn.getBoundingClientRect();
+          const style = getComputedStyle(btn);
+          const visible =
+            rect.width > 0 &&
+            rect.height > 0 &&
+            style.visibility !== "hidden" &&
+            style.display !== "none";
+          const enabled =
+            !btn.disabled && btn.getAttribute("aria-disabled") !== "true";
+          if (visible && enabled) return btn;
+        }
+      }
+      return null;
+    };
+
+    const isMessageSubmitted = () => {
+      if (!editor.isConnected) return true;
+      if (!normalize(readEditor())) return true;
+      if (isChatGPTStreaming()) return true;
+      return false;
+    };
+
+    // Wait up to 4s for the Send button to become enabled
     for (let attempt = 0; attempt < 20; attempt++) {
       await new Promise((resolve) => setTimeout(resolve, 200));
 
-      if (!editor.isConnected || normalize(readEditor()) !== expected) {
+      if (!editor.isConnected) {
+        return { ok: true, sent: true, reason: "Composer đã gửi." };
+      }
+
+      const liveNormalized = normalize(readEditor());
+      if (!liveNormalized) {
+        return { ok: true, sent: true, reason: "Tin nhắn đã được gửi." };
+      }
+      if (liveNormalized !== currentNormalized) {
         return {
           ok: true,
           sent: false,
@@ -220,21 +290,73 @@ Quy tắc:
         };
       }
 
-      const sendBtn =
-        document.querySelector('button[data-testid="send-button"]') ||
-        document.querySelector('button[data-testid="composer-send-button"]') ||
-        document.querySelector('button[aria-label*="Send" i]');
-
-      if (sendBtn && !sendBtn.disabled && sendBtn.getAttribute("aria-disabled") !== "true") {
+      const sendBtn = findSendButton();
+      if (sendBtn) {
         sendBtn.click();
-        return { ok: true, sent: true, reason: "Đã bấm nút gửi." };
+        await new Promise((resolve) => setTimeout(resolve, 350));
+
+        if (isMessageSubmitted()) {
+          return { ok: true, sent: true, reason: "Đã bấm nút gửi." };
+        }
+
+        // Fallback 1: full pointer/mouse sequence on sendBtn
+        try {
+          sendBtn.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+          sendBtn.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+          sendBtn.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+          sendBtn.click();
+        } catch {}
+
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        if (isMessageSubmitted()) {
+          return { ok: true, sent: true, reason: "Đã gửi qua pointer click." };
+        }
+
+        // Fallback 2: press Enter in editor
+        try {
+          editor.focus();
+          editor.dispatchEvent(
+            new KeyboardEvent("keydown", {
+              key: "Enter",
+              code: "Enter",
+              keyCode: 13,
+              which: 13,
+              bubbles: true,
+              cancelable: true,
+            })
+          );
+        } catch {}
+
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        if (isMessageSubmitted()) {
+          return { ok: true, sent: true, reason: "Đã gửi bằng phím Enter." };
+        }
       }
     }
+
+    // Last-resort Enter fallback if no Send button matched (e.g., localized aria-label)
+    try {
+      editor.focus();
+      editor.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "Enter",
+          code: "Enter",
+          keyCode: 13,
+          which: 13,
+          bubbles: true,
+          cancelable: true,
+        })
+      );
+      await new Promise((resolve) => setTimeout(resolve, 350));
+      if (isMessageSubmitted()) {
+        return { ok: true, sent: true, reason: "Đã gửi bằng phím Enter." };
+      }
+    } catch {}
 
     return {
       ok: true,
       sent: false,
-      reason: "Đã chèn kết quả nhưng không tìm thấy nút Send khả dụng sau 4 giây.",
+      reason: "Đã chèn kết quả nhưng không kích hoạt được nút Gửi sau 4 giây.",
     };
   }
 
