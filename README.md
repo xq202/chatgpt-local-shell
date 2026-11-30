@@ -15,7 +15,7 @@
   - **`Read-Only` (Mặc định):** Chỉ tự động chạy các lệnh đọc/kiểm tra an toàn (`cls-file outline/read/search/history`, `ls`, `cat`, `rg`, `git status/diff/log`) và gắn nhãn **`Read-only`** trên code block.
   - **`Auto-Edit`:** Cho phép tự động chạy các thao tác sửa file trong dự án (`cls-file patch/multi-patch/replace-lines/write/append`) và lệnh kiểm thử/build cục bộ (`bun test`, `npm test`, `tsc`, `pytest`, `cargo test/check`, `go test`) với nhãn **`Safe Edit / Test`**, trong khi vẫn giữ lại các lệnh shell nguy cơ cao để duyệt thủ công.
   - **`Full-Auto`:** Tự động thực thi toàn bộ lệnh shell hợp lệ (vẫn chịu sự bảo vệ của Safe Guardrails và Interactive TTY Guard).
-  - **Bộ đếm `Step X/Max`:** Tự động tạm dừng vòng lặp tự hành khi đạt ngưỡng bước liên tiếp (mặc định `10`, có thể đổi nhanh `5 / 10 / 20 / 30` hoặc bấm để reset ngay trên thanh nổi).
+  - **Bộ đếm `Step X/Max`:** Tự động tạm dừng vòng lặp tự hành khi đạt ngưỡng bước liên tiếp (mặc định `10`, có thể đổi nhanh `5 / 10 / 20 / 50` hoặc bấm để reset ngay trên thanh nổi).
 - **Chẩn Đoán Lỗi Tự Động Sau Khi Sửa File (`Post-Edit Diagnostics`)**:
   - Ngay sau khi `cls-file` ghi hoặc sửa file (`patch`, `multi-patch`, `replace-lines`, `write`, `append`), hệ thống tự động kiểm tra cú pháp **JSON**, **JS/TS/JSX/TSX** (qua `Bun.Transpiler` + `tsc --noEmit`), và **Python** (`py_compile`), đính kèm cảnh báo vào stdout để AI tự sửa lỗi ngay ở lượt kế tiếp.
 - **Turn Checkpoint & Hoàn Tác Nhanh (`Rollback Turn`)**:

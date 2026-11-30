@@ -1095,16 +1095,10 @@ ls -la
       if (!res.ok) {
         headerInfo.textContent = `Error (${res.status})`;
         preText.textContent = `Error (${res.status}): ${data.error || "Unknown error"}`;
-        if (source === "auto" && config.stopOnError && config.autoRun) {
-          await chrome.storage.local.set({ autoRun: false });
+        if (source === "auto" && config.stopOnError && isAutoModeActive()) {
+          await chrome.storage.local.set(modeToLegacyFlags("off"));
           setAutoStatus("Paused (Error)", "Đã tạm dừng Auto-run do lỗi thực thi.");
         }
-        return false;
-      }
-
-      if (false) {
-        headerInfo.textContent = `Error (${res.status})`;
-        preText.textContent = `Error (${res.status}): ${data.error || "Unknown error"}`;
         return false;
       }
 
@@ -1134,9 +1128,9 @@ ls -la
         fence,
       ].join("\n");
 
-      if (source === "auto" && config.stopOnError && data.exitCode !== 0 && config.autoRun) {
+      if (source === "auto" && config.stopOnError && data.exitCode !== 0 && isAutoModeActive()) {
         await insertTextAndSend(replyText);
-        await chrome.storage.local.set({ autoRun: false });
+        await chrome.storage.local.set(modeToLegacyFlags("off"));
         headerInfo.textContent += ` · Auto paused (exit ${data.exitCode})`;
         setAutoStatus("Paused (Exit≠0)", `Đã tạm dừng Auto-run vì exit_code=${data.exitCode}.`);
         return true;
