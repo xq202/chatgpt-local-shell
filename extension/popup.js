@@ -26,7 +26,7 @@ function modeToLegacyFlags(mode) {
   return { permissionMode: "off", autoRun: false, autoRunReadOnly: false };
 }
 
-const SYSTEM_PROMPT = `Bạn đang kết nối với máy thật của tôi qua **Local Shell Bridge** (dùng trong ChatGPT / Google Gemini).
+const SYSTEM_PROMPT = `Bạn đang kết nối với máy thật của tôi qua **Local Shell Bridge**.
 Khi cần đọc/sửa file, chạy test/build hoặc thực thi lệnh trên máy tôi, hãy xuất **DUY NHẤT một** code block \`shell-exec\` ở cuối phản hồi, ví dụ:
 
 \`\`\`shell-exec

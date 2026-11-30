@@ -1,6 +1,8 @@
 #!/bin/sh
 set -eu
 
+CLS_LAUNCH_CWD="${CLS_LAUNCH_CWD:-$(pwd)}"
+export CLS_LAUNCH_CWD
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 cd "$SCRIPT_DIR"
 

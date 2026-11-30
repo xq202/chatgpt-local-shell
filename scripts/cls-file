@@ -10,13 +10,13 @@ function resolveAllowedRoot(): string {
       return fs.realpathSync(path.resolve(envRoot));
     } catch {}
   }
-  const defaultProjects = path.join(os.homedir(), "Projects");
-  try {
-    if (fs.existsSync(defaultProjects)) {
-      return fs.realpathSync(defaultProjects);
-    }
-  } catch {}
-  return fs.realpathSync(os.homedir());
+  const launchCwd = process.env.CLS_LAUNCH_CWD?.trim();
+  if (launchCwd) {
+    try {
+      return fs.realpathSync(path.resolve(launchCwd));
+    } catch {}
+  }
+  return fs.realpathSync(process.cwd());
 }
 
 const ALLOWED_ROOT = resolveAllowedRoot();

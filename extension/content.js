@@ -15,7 +15,7 @@
     pillPosition: null,
   };
 
-  const SYSTEM_PROMPT = `Bạn đang kết nối với máy thật của tôi qua **Local Shell Bridge** (dùng trong ChatGPT / Google Gemini).
+  const SYSTEM_PROMPT = `Bạn đang kết nối với máy thật của tôi qua **Local Shell Bridge**.
 Khi cần đọc/sửa file, chạy test/build hoặc thực thi lệnh trên máy tôi, hãy xuất **DUY NHẤT một** code block \`shell-exec\` ở cuối phản hồi, ví dụ:
 
 \`\`\`shell-exec
@@ -53,16 +53,19 @@ ls -la
 
   let config = { ...DEFAULT_CONFIG };
   let isOnline = false;
+  let serverAllowedRoot = "";
   let pillDot = null;
+  let rootDirBtn = null;
+  let rootPopoverEl = null;
   let modeSelectEl = null;
   let stepBudgetBtn = null;
-  let rollbackBtn = null;
   let stopAllBtn = null;
+  let undoBtn = null;
   let autoStatusEl = null;
   let consecutiveAutoRuns = 0;
-  let checkpointInfo = { turnCount: 0, fileCount: 0 };
   let lastAutoStatus = "";
   let pendingSessionReset = false;
+  let checkpointState = { turnCount: 0, fileCount: 0, latestTurn: null };
 
   const STEP_BUDGET_PRESETS = [5, 10, 20, 50];
   const PERMISSION_MODES = [
@@ -1561,6 +1564,16 @@ ls -la
       pillDot.className = isOnline ? "cls-dot ok" : "cls-dot";
       pillDot.title = isOnline ? "Local Runner: Online" : "Local Runner: Offline";
     }
+    if (rootDirBtn) {
+      const effectiveRoot = (config.cwd || serverAllowedRoot || "").trim();
+      const shortName = effectiveRoot
+        ? effectiveRoot.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || effectiveRoot
+        : "Root";
+      rootDirBtn.textContent = `📁 ${shortName}`;
+      rootDirBtn.title = effectiveRoot
+        ? `Thư mục gốc làm việc: ${effectiveRoot} (Bấm để đổi)`
+        : "Cấu hình thư mục gốc làm việc (CWD)";
+    }
     if (modeSelectEl) {
       modeSelectEl.value = mode;
       modeSelectEl.className = `cls-pill-select mode-${mode}`;
@@ -1577,17 +1590,90 @@ ls -la
       stepBudgetBtn.className = consecutiveAutoRuns >= maxRuns ? "cls-pill-btn danger" : "cls-pill-btn";
       stepBudgetBtn.title = `Giới hạn bước tự hành liên tiếp: ${consecutiveAutoRuns}/${maxRuns}. Bấm để đổi ngưỡng (${STEP_BUDGET_PRESETS.join("/")}) hoặc reset bộ đếm.`;
     }
-    if (rollbackBtn) {
-      if (checkpointInfo.turnCount > 0) {
-        rollbackBtn.style.display = "inline-flex";
-        rollbackBtn.textContent = `Undo (${checkpointInfo.turnCount})`;
-        rollbackBtn.title = `Hoàn tác lượt sửa file gần nhất (${checkpointInfo.turnCount} turn, ${checkpointInfo.fileCount} file đã thay đổi trong phiên này)`;
-      } else {
-        rollbackBtn.style.display = "none";
-      }
-    }
     if (autoStatusEl && !lastAutoStatus) {
       autoStatusEl.textContent = mode === "off" ? "Manual" : "Ready";
+    }
+    updateUndoButtonUI();
+  }
+
+  function updateUndoButtonUI() {
+    if (!undoBtn) return;
+    const count = Number(checkpointState?.turnCount) || 0;
+    if (count > 0) {
+      undoBtn.style.display = "";
+      undoBtn.textContent = `Undo (${count})`;
+      const files = checkpointState?.latestTurn?.files || [];
+      undoBtn.title = files.length
+        ? `Hoàn tác lượt sửa gần nhất (${files.join(", ")})`
+        : `Hoàn tác Turn Checkpoint gần nhất (${count} lượt có thể hoàn tác)`;
+    } else {
+      undoBtn.style.display = "none";
+    }
+  }
+
+  async function refreshCheckpointStatus() {
+    if (!config.token || !isOnline) {
+      checkpointState = { turnCount: 0, fileCount: 0, latestTurn: null };
+      updateUndoButtonUI();
+      return;
+    }
+    try {
+      const baseUrl = (config.serverUrl || DEFAULT_CONFIG.serverUrl).replace(/\/$/, "");
+      const sessionId = getSessionId();
+      if (!sessionId) return;
+      const res = await bgFetch(
+        `${baseUrl}/checkpoint?sessionId=${encodeURIComponent(sessionId)}`,
+        {
+          method: "GET",
+          headers: {
+            Authorization: `Bearer ${config.token}`,
+            "X-Session-Id": sessionId,
+          },
+        }
+      );
+      if (res.ok && res.data?.ok) {
+        checkpointState = {
+          turnCount: Number(res.data.turnCount) || 0,
+          fileCount: Number(res.data.fileCount) || 0,
+          latestTurn: res.data.latestTurn || null,
+        };
+      }
+    } catch {}
+    updateUndoButtonUI();
+  }
+
+  async function rollbackLastCheckpoint() {
+    if (!config.token || !isOnline || !undoBtn) return;
+    const files = checkpointState?.latestTurn?.files || [];
+    const fileNote = files.length ? `\nCác file sẽ hoàn tác: ${files.join(", ")}` : "";
+    if (!confirm(`Hoàn tác Turn Checkpoint gần nhất?${fileNote}`)) return;
+
+    undoBtn.disabled = true;
+    const prevText = undoBtn.textContent;
+    undoBtn.textContent = "Undoing...";
+    try {
+      const baseUrl = (config.serverUrl || DEFAULT_CONFIG.serverUrl).replace(/\/$/, "");
+      const sessionId = getSessionId();
+      const res = await bgFetch(`${baseUrl}/checkpoint/rollback`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${config.token}`,
+          "X-Session-Id": sessionId,
+        },
+        body: JSON.stringify({ sessionId, scope: "last" }),
+      });
+      if (res.ok && res.data?.ok) {
+        setAutoStatus("Rolled back", "Đã hoàn tác Turn Checkpoint gần nhất.");
+      } else {
+        setAutoStatus("Undo failed", res.data?.error || "Không thể hoàn tác.");
+      }
+    } catch (err) {
+      setAutoStatus("Undo failed", err?.message || String(err));
+    } finally {
+      undoBtn.disabled = false;
+      undoBtn.textContent = prevText;
+      await refreshCheckpointStatus();
     }
   }
 
@@ -1602,69 +1688,14 @@ ls -la
     }
   }
 
-  async function refreshCheckpointStatus() {
-    if (!config.token || !isOnline) return;
-    try {
-      const baseUrl = (config.serverUrl || DEFAULT_CONFIG.serverUrl).replace(/\/$/, "");
-      const sessionId = getSessionId();
-      if (!sessionId) return;
-      const res = await bgFetch(`${baseUrl}/checkpoint?sessionId=${encodeURIComponent(sessionId)}`, {
-        method: "GET",
-        headers: {
-          Authorization: `Bearer ${config.token}`,
-          "X-Session-Id": sessionId,
-        },
-      });
-      if (res.ok && res.data?.ok) {
-        checkpointInfo = {
-          turnCount: Number(res.data.turnCount) || 0,
-          fileCount: Number(res.data.fileCount) || 0,
-        };
-        updatePillUI();
-      }
-    } catch {}
-  }
-
-  async function triggerTurnRollback() {
-    if (!config.token || checkpointInfo.turnCount <= 0) return;
-    const sessionId = getSessionId();
-    const baseUrl = (config.serverUrl || DEFAULT_CONFIG.serverUrl).replace(/\/$/, "");
-    if (rollbackBtn) {
-      rollbackBtn.disabled = true;
-      rollbackBtn.textContent = "Undoing...";
-    }
-    try {
-      const res = await bgFetch(`${baseUrl}/checkpoint/rollback`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${config.token}`,
-          "X-Session-Id": sessionId,
-        },
-        body: JSON.stringify({ sessionId, scope: "last" }),
-      });
-      if (res.ok && res.data?.ok) {
-        const files = (res.data.revertedFiles || []).join(", ");
-        setAutoStatus("Rolled back", `Đã hoàn tác: ${files || "0 file"}`);
-        await refreshCheckpointStatus();
-      } else {
-        setAutoStatus("Undo failed", res.data?.error || "Không thể hoàn tác");
-      }
-    } catch (err) {
-      setAutoStatus("Undo failed", err?.message || "Lỗi kết nối");
-    } finally {
-      if (rollbackBtn) {
-        rollbackBtn.disabled = false;
-      }
-      updatePillUI();
-    }
-  }
-
   async function checkHealth() {
     try {
       const baseUrl = (config.serverUrl || DEFAULT_CONFIG.serverUrl).replace(/\/$/, "");
       const res = await bgFetch(`${baseUrl}/health`);
       isOnline = Boolean(res.ok && res.data?.ok);
+      if (isOnline && res.data?.allowedRoot) {
+        serverAllowedRoot = res.data.allowedRoot;
+      }
     } catch {
       isOnline = false;
     }
@@ -1682,7 +1713,7 @@ ls -la
     let initialTop = 0;
 
     el.addEventListener("mousedown", (e) => {
-      if (e.target.tagName === "BUTTON" || e.target.tagName === "SELECT" || e.target.tagName === "OPTION") return;
+      if (e.target.closest("button, select, option, input, .cls-root-popover")) return;
       isDragging = true;
       startX = e.clientX;
       startY = e.clientY;
@@ -1738,6 +1769,13 @@ ls -la
     stopAllBtn.title = "Dừng lệnh đang chạy";
     stopAllBtn.style.display = "none";
     stopAllBtn.addEventListener("click", () => cancelAllActiveExecutions());
+
+    undoBtn = document.createElement("button");
+    undoBtn.type = "button";
+    undoBtn.className = "cls-pill-btn";
+    undoBtn.textContent = "Undo (0)";
+    undoBtn.style.display = "none";
+    undoBtn.addEventListener("click", () => rollbackLastCheckpoint());
 
     modeSelectEl = document.createElement("select");
     modeSelectEl.className = "cls-pill-select";
@@ -1814,23 +1852,160 @@ ls -la
       window.open(baseUrl, "_blank");
     });
 
-    pill.appendChild(pillDot);
-    pill.appendChild(label);
-    pill.appendChild(autoStatusEl);
-    pill.appendChild(stopAllBtn);
-    rollbackBtn = document.createElement("button");
-    rollbackBtn.type = "button";
-    rollbackBtn.className = "cls-pill-btn";
-    rollbackBtn.style.display = "none";
-    rollbackBtn.addEventListener("click", () => triggerTurnRollback());
+    rootDirBtn = document.createElement("button");
+    rootDirBtn.type = "button";
+    rootDirBtn.className = "cls-pill-btn cls-pill-root-btn";
+    rootDirBtn.textContent = "📁 Root";
+
+    rootPopoverEl = document.createElement("div");
+    rootPopoverEl.className = "cls-root-popover";
+    rootPopoverEl.innerHTML = `
+      <div class="cls-root-popover-header">
+        <span>📁 Thư mục gốc (Working Directory)</span>
+        <button type="button" class="cls-pill-btn" data-action="close" style="padding:1px 6px;">✕</button>
+      </div>
+      <div class="cls-root-popover-sub" data-role="server-root">Server Root: đang kiểm tra...</div>
+      <select class="cls-root-popover-select" data-role="subdir-select" style="display:none;"></select>
+      <input type="text" class="cls-root-popover-input" data-role="cwd-input" placeholder="/path/to/project" />
+      <div class="cls-root-popover-msg" data-role="msg"></div>
+      <div class="cls-root-popover-actions">
+        <button type="button" class="cls-pill-btn" data-action="server-default" title="Dùng thư mục mặc định của Server">Mặc định</button>
+        <button type="button" class="cls-pill-btn active" data-action="save">Áp dụng</button>
+      </div>
+    `;
+    document.body.appendChild(rootPopoverEl);
+
+    const serverRootLabel = rootPopoverEl.querySelector('[data-role="server-root"]');
+    const subdirSelect = rootPopoverEl.querySelector('[data-role="subdir-select"]');
+    const cwdInput = rootPopoverEl.querySelector('[data-role="cwd-input"]');
+    const popoverMsg = rootPopoverEl.querySelector('[data-role="msg"]');
+
+    function positionRootPopover() {
+      const rect = pill.getBoundingClientRect();
+      const popWidth = 310;
+      const left = Math.max(10, Math.min(window.innerWidth - popWidth - 10, rect.left));
+      rootPopoverEl.style.left = `${left}px`;
+      if (rect.top > 210) {
+        rootPopoverEl.style.top = "auto";
+        rootPopoverEl.style.bottom = `${Math.max(10, window.innerHeight - rect.top + 8)}px`;
+      } else {
+        rootPopoverEl.style.bottom = "auto";
+        rootPopoverEl.style.top = `${Math.min(window.innerHeight - 190, rect.bottom + 8)}px`;
+      }
+    }
+
+    async function openRootPopover() {
+      popoverMsg.textContent = "";
+      cwdInput.value = config.cwd || serverAllowedRoot || "";
+      serverRootLabel.textContent = serverAllowedRoot
+        ? `Server Allowed Root: ${serverAllowedRoot}`
+        : "Server Allowed Root: (chưa kết nối)";
+      subdirSelect.style.display = "none";
+      rootPopoverEl.classList.add("open");
+      positionRootPopover();
+      cwdInput.focus();
+
+      try {
+        const baseUrl = (config.serverUrl || DEFAULT_CONFIG.serverUrl).replace(/\/$/, "");
+        const healthRes = await bgFetch(`${baseUrl}/health`);
+        if (healthRes.ok && healthRes.data?.allowedRoot) {
+          serverAllowedRoot = healthRes.data.allowedRoot;
+          serverRootLabel.textContent = `Server Allowed Root: ${serverAllowedRoot}`;
+          if (!cwdInput.value) cwdInput.value = serverAllowedRoot;
+          updatePillUI();
+        }
+        if (config.token) {
+          const infoRes = await bgFetch(`${baseUrl}/info`, {
+            method: "GET",
+            headers: { Authorization: `Bearer ${config.token}` },
+          });
+          const subdirs = Array.isArray(infoRes.data?.subdirs) ? infoRes.data.subdirs : [];
+          if (infoRes.ok && infoRes.data?.allowedRoot) {
+            subdirSelect.innerHTML = "";
+            const rootOpt = document.createElement("option");
+            rootOpt.value = infoRes.data.allowedRoot;
+            rootOpt.textContent = `📂 ${infoRes.data.allowedRoot} (Root)`;
+            subdirSelect.appendChild(rootOpt);
+            for (const dir of subdirs) {
+              const opt = document.createElement("option");
+              opt.value = dir;
+              const name = dir.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || dir;
+              opt.textContent = `📁 ${name}`;
+              subdirSelect.appendChild(opt);
+            }
+            if ([infoRes.data.allowedRoot, ...subdirs].includes(cwdInput.value)) {
+              subdirSelect.value = cwdInput.value;
+            }
+            subdirSelect.style.display = "block";
+            positionRootPopover();
+          }
+        }
+      } catch {}
+    }
+
+    subdirSelect.addEventListener("change", () => {
+      cwdInput.value = subdirSelect.value;
+    });
+
+    async function applyRootCwd(nextCwd) {
+      const trimmed = (nextCwd || "").trim();
+      await chrome.storage.local.set({ cwd: trimmed });
+      config.cwd = trimmed;
+      pendingSessionReset = true;
+      updatePillUI();
+      popoverMsg.textContent = trimmed
+        ? `Đã đặt thư mục: ${trimmed}`
+        : "Đã đặt về mặc định của Server.";
+      setTimeout(() => {
+        rootPopoverEl.classList.remove("open");
+      }, 650);
+    }
+
+    rootPopoverEl.querySelector('[data-action="close"]').addEventListener("click", () => {
+      rootPopoverEl.classList.remove("open");
+    });
+    rootPopoverEl.querySelector('[data-action="server-default"]').addEventListener("click", () => {
+      cwdInput.value = serverAllowedRoot || "";
+      applyRootCwd("");
+    });
+    rootPopoverEl.querySelector('[data-action="save"]').addEventListener("click", () => {
+      applyRootCwd(cwdInput.value);
+    });
+    cwdInput.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        applyRootCwd(cwdInput.value);
+      } else if (e.key === "Escape") {
+        rootPopoverEl.classList.remove("open");
+      }
+    });
+
+    rootDirBtn.addEventListener("click", () => {
+      if (rootPopoverEl.classList.contains("open")) {
+        rootPopoverEl.classList.remove("open");
+      } else {
+        openRootPopover();
+      }
+    });
+
+    document.addEventListener("mousedown", (e) => {
+      if (
+        rootPopoverEl.classList.contains("open") &&
+        !rootPopoverEl.contains(e.target) &&
+        !rootDirBtn.contains(e.target)
+      ) {
+        rootPopoverEl.classList.remove("open");
+      }
+    });
 
     pill.appendChild(pillDot);
     pill.appendChild(label);
     pill.appendChild(autoStatusEl);
     pill.appendChild(stopAllBtn);
+    pill.appendChild(undoBtn);
+    pill.appendChild(rootDirBtn);
     pill.appendChild(modeSelectEl);
     pill.appendChild(stepBudgetBtn);
-    pill.appendChild(rollbackBtn);
     pill.appendChild(copyBtn);
     pill.appendChild(dashBtn);
     document.body.appendChild(pill);

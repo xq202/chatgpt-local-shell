@@ -45,9 +45,12 @@ async function ensureDependencies() {
 
 function ensureAllowedRoot() {
   const envRoot = process.env.ALLOWED_ROOT?.trim();
+  const launchCwd = process.env.CLS_LAUNCH_CWD?.trim();
   const targetRoot = envRoot
     ? path.resolve(envRoot)
-    : path.join(os.homedir(), "Projects");
+    : launchCwd
+      ? path.resolve(launchCwd)
+      : process.cwd();
 
   if (!fs.existsSync(targetRoot)) {
     fs.mkdirSync(targetRoot, { recursive: true });
@@ -66,7 +69,7 @@ function ensureEnvFile() {
       "# Cấu hình tùy chọn cho chatgpt-local-shell",
       "# HOST=127.0.0.1",
       "# PORT=19888",
-      `# ALLOWED_ROOT=${path.join(os.homedir(), "Projects")}`,
+      "# ALLOWED_ROOT=/path/to/your/project",
       "# SHELL_RUNNER_TOKEN=",
       "",
     ].join("\n");

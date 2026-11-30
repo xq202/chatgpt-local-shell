@@ -7,7 +7,7 @@ const VERSION = "1.3.0";
 const HOST = process.env.HOST || "127.0.0.1";
 const PORT = Number(process.env.PORT || 19888);
 
-// Default to ~/Projects if exists, otherwise fallback to current working directory or home
+// Default to the directory where the backend server is launched (unless ALLOWED_ROOT is explicitly set)
 function resolveInitialAllowedRoot(): string {
   const envRoot = process.env.ALLOWED_ROOT?.trim();
   if (envRoot) {
@@ -18,14 +18,14 @@ function resolveInitialAllowedRoot(): string {
     }
   }
 
-  const defaultProjects = path.join(os.homedir(), "Projects");
-  try {
-    if (fs.existsSync(defaultProjects)) {
-      return fs.realpathSync(defaultProjects);
-    }
-  } catch {}
+  const launchCwd = process.env.CLS_LAUNCH_CWD?.trim();
+  if (launchCwd) {
+    try {
+      return fs.realpathSync(path.resolve(launchCwd));
+    } catch {}
+  }
 
-  return fs.realpathSync(os.homedir());
+  return fs.realpathSync(process.cwd());
 }
 
 function resolveShellBinary(): string {
@@ -654,7 +654,6 @@ function buildProjectContextBlock(targetDir: string): {
 
   const sections: string[] = [
     `--- Ngữ cảnh dự án hiện tại ---`,
-    `Thư mục làm việc (CWD): ${targetDir}`,
   ];
 
   if (git.isGit) {
