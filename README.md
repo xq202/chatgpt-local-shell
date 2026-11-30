@@ -7,7 +7,8 @@
 ## 🌟 Tính Năng Nổi Bật (v1.6.0)
 
 - **Web Dashboard Trực Quan**: Truy cập `http://127.0.0.1:19888` để xem trạng thái runner, cấu hình, lịch sử thực thi lệnh và test lệnh tương tác.
-- **Dừng Lệnh Linh Hoạt (Cancel / Kill Process)**: Hỗ trợ nút "Dừng" ngay trên giao diện code block của ChatGPT, Gemini, DeepSeek, Qwen hoặc Copilot khi lệnh chạy quá lâu hoặc bị treo.
+- **Dừng Lệnh Linh Hoạt (Cancel / Kill Process)**: Hỗ trợ nút **"Dừng"** ngay trên giao diện code block của ChatGPT, Gemini, DeepSeek, Qwen hoặc Copilot khi lệnh chạy quá lâu hoặc bị treo, kèm nút **`Stop` / `Stop (N)`** ngay trên thanh nổi để hủy nhanh toàn bộ tiến trình đang chạy.
+- **Đổi Thư Mục Làm Việc Nhanh (`Root / CWD Popover`)**: Bấm trực tiếp vào nhãn thư mục trên thanh nổi để chọn nhanh các dự án con bên trong `ALLOWED_ROOT` (tự động lấy qua `GET /info`) hoặc nhập đường dẫn tùy chỉnh và reset phiên làm việc ngay lập tức.
 - **Bảo Vệ Lệnh Nguy Hiểm (Safe Guardrails)**: Tự động chặn các lệnh có nguy cơ phá hủy hệ thống (`rm -rf /`, `mkfs`, fork bombs, v.v.).
 - **Phiên Làm Việc Bền Vững (`Persistent Session`)**:
   - Tự động ghi nhớ thư mục làm việc (`cwd`) theo từng cuộc hội thoại (`X-Session-Id`). Khi AI chạy `cd <project>`, các lượt sau tiếp tục ngay tại thư mục đó.
@@ -29,7 +30,7 @@
   - **Session Handover (`POST /handover`)**: Nút **`Handover`** trên thanh nổi mở popover nhập nhanh `Task` / `Next steps`; Runner tự tổng hợp Git branch/status/diff, file đã sửa trong phiên (từ `journal.jsonl`) và 8 lệnh gần nhất để sinh `handoverPrompt`, ghi `.cls-handover.json` và tự copy vào clipboard kèm số token ước lượng — sẵn sàng dán sang cuộc trò chuyện mới.
   - **Context Stats**: Nhãn `Ctx ~Nt` trên thanh nổi hiển thị minh bạch số ký tự/token mà extension vừa gửi đi (không bao gồm lịch sử phía server ChatGPT/Gemini).
 - **Thanh Điều Khiển Nổi (Draggable Floating Pill)**:
-  - Hiển thị trạng thái kết nối Online/Offline, bộ chọn chế độ quyền (`Read-Only` / `Auto-Edit` / `Full-Auto`), bộ đếm `Step X/Max`, nút `Undo (N)`, Copy Prompt + Context và mở Web Dashboard.
+  - Hiển thị trạng thái kết nối Online/Offline, bộ chọn thư mục dự án (`CWD`), bộ chọn chế độ quyền (`Read-Only` / `Auto-Edit` / `Full-Auto`), bộ đếm `Step X/Max`, nút `Stop (N)` khi có lệnh đang chạy, nút `Undo (N)`, `Handover`, Copy Prompt + Context và mở Web Dashboard.
 - **Hỗ Trợ Đa Ngôn Ngữ Block**: Nhận diện `shell-exec`, `bash`, `sh`, `zsh`, `shell`, `terminal`, `console`.
 - **An Toàn Tuyệt Đối**:
   - Giới hạn thư mục thực thi trong `ALLOWED_ROOT` (mặc định `~/Projects`).
@@ -42,7 +43,7 @@
 
 ```mermaid
 flowchart LR
-    A[ChatGPT + Gemini Web UI] <-->|Content Script\n& Floating Pill| B[Chrome Extension\nManifest V3]
+    A[ChatGPT / Gemini / DeepSeek\nQwen / Copilot Web UI] <-->|Content Script\n& Floating Pill| B[Chrome Extension\nManifest V3]
     B <-->|HTTP REST + Bearer Token\nhttp://127.0.0.1:19888| C[Bun Runner Server\nserver.ts]
     C <-->|Bun.spawn / bash| D[Hệ Thống Cục Bộ\nALLOWED_ROOT: ~/Projects]
     E[Trình Duyệt] -->|Web Dashboard| C
@@ -54,18 +55,27 @@ flowchart LR
 
 ### 1. Khởi động Local Runner Server
 
-Yêu cầu máy tính đã cài đặt [Bun](https://bun.sh) (`curl -fsSL https://bun.sh/install | bash`).
+Yêu cầu máy tính đã cài đặt [Bun](https://bun.sh) (`curl -fsSL https://bun.sh/install | bash`). Trên Linux/macOS, script `./start.sh` cũng sẽ tự động cài đặt Bun nếu máy chưa có.
 
 ```bash
 # Clone hoặc điều hướng vào thư mục dự án
 cd ~/Projects/chatgpt-local-shell
 
-# Khởi chạy server
+# Khởi chạy server trực tiếp
 bun run start
 
 # Hoặc chế độ dev (tự reload khi sửa code)
 bun run dev
+
+# Hoặc dùng script quản lý tiến trình (Linux/macOS; Windows dùng start.bat)
+./start.sh start     # Chạy ngầm (daemon)
+./start.sh status    # Kiểm tra trạng thái & PID
+./start.sh token     # In nhanh Bearer Token
+./start.sh logs      # Xem log trực tiếp
+./start.sh stop      # Dừng server
 ```
+
+> **Cấu hình tùy chọn (`.env`)**: Bạn có thể sao chép `.env.example` thành `.env` để tùy chỉnh `HOST` (mặc định `127.0.0.1`), `PORT` (mặc định `19888`), `ALLOWED_ROOT` (mặc định `~/Projects`) hoặc cố định `SHELL_RUNNER_TOKEN`.
 
 Server sẽ in ra thông tin:
 ```text
@@ -97,11 +107,11 @@ Server sẽ in ra thông tin:
 
 ### 3. Bắt Đầu Làm Việc Với ChatGPT, Gemini, DeepSeek, Qwen hoặc Copilot
 
-1. Truy cập [ChatGPT](https://chatgpt.com), [Gemini](https://gemini.google.com), [DeepSeek](https://chat.deepseek.com), [Qwen Chat](https://chat.qwen.ai), hoặc [Microsoft Copilot](https://copilot.com/chat/).
+1. Truy cập [ChatGPT](https://chatgpt.com), [Gemini](https://gemini.google.com), [DeepSeek](https://chat.deepseek.com), [Qwen Chat](https://chat.qwen.ai), hoặc [Microsoft Copilot](https://copilot.com/chat/) (`copilot.microsoft.com`).
 2. Bạn sẽ thấy thanh nổi `⚡ Local Shell` ở góc phải dưới màn hình.
 3. Bấm **"Copy Prompt"** (trên thanh nổi hoặc trong popup extension) và gửi cho AI:
 
-~~~markdown
+~~~~markdown
 Bạn đang kết nối với máy thật của tôi qua **Local Shell Bridge**.
 Khi cần đọc/sửa file, chạy test/build hoặc thực thi lệnh trên máy tôi, hãy xuất **DUY NHẤT một** code block `shell-exec` ở cuối phản hồi, ví dụ:
 
@@ -127,7 +137,7 @@ ls -la
 - `cls-file replace-lines <path> <start> <end> <<'EOF'` — thay thế khoảng dòng
 - `cls-file write <path> <<'EOF'` — tạo mới hoặc ghi đè file nguyên tử
 - `cls-file undo <path>` / `cls-file history <path>` — hoàn tác hoặc xem lịch sử backup
-~~~
+~~~~
 
 4. ChatGPT, Gemini, DeepSeek, Qwen và Copilot giờ đây có thể xuất các lệnh bash (và dùng trực tiếp lệnh `cls-file`) để kiểm tra thư mục, đọc/sửa code chính xác, chạy test hoặc build project, và tiện ích sẽ tự động thực thi và trả kết quả về!
 
