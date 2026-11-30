@@ -1,7 +1,7 @@
 {
   "name": "chatgpt-local-shell",
   "version": "1.4.0",
-  "description": "Bridge ChatGPT and Gemini Web with your local shell for agentic terminal workflows.",
+  "description": "Bridge ChatGPT, Gemini, and DeepSeek Web with your local shell for agentic terminal workflows.",
   "private": true,
   "type": "module",
   "scripts": {
@@ -17,7 +17,8 @@
     "terminal",
     "agent",
     "chrome-extension",
-    "gemini"
+    "gemini",
+    "deepseek"
   ],
   "author": "trinhxuanquang",
   "license": "MIT",

@@ -1,13 +1,13 @@
-# ⚡ ChatGPT + Gemini Local Shell (Codex Bridge) v1.4.0
+# ⚡ ChatGPT + Gemini + DeepSeek Local Shell (Codex Bridge) v1.4.0
 
-> Cầu nối an toàn và hiệu năng cao cho phép **ChatGPT và Google Gemini Web** thực thi các lệnh bash/shell trực tiếp trên máy tính của bạn (tương tự OpenAI Codex / Claude Computer Use), đồng thời tự động nhận diện và gửi lại kết quả terminal cho AI tiếp tục công việc.
+> Cầu nối an toàn và hiệu năng cao cho phép **ChatGPT, Google Gemini và DeepSeek Web** thực thi các lệnh bash/shell trực tiếp trên máy tính của bạn (tương tự OpenAI Codex / Claude Computer Use), đồng thời tự động nhận diện và gửi lại kết quả terminal cho AI tiếp tục công việc.
 
 ---
 
 ## 🌟 Tính Năng Nổi Bật (v1.4.0)
 
 - **Web Dashboard Trực Quan**: Truy cập `http://127.0.0.1:19888` để xem trạng thái runner, cấu hình, lịch sử thực thi lệnh và test lệnh tương tác.
-- **Dừng Lệnh Linh Hoạt (Cancel / Kill Process)**: Hỗ trợ nút "Dừng" ngay trên giao diện code block của ChatGPT hoặc Gemini khi lệnh chạy quá lâu hoặc bị treo.
+- **Dừng Lệnh Linh Hoạt (Cancel / Kill Process)**: Hỗ trợ nút "Dừng" ngay trên giao diện code block của ChatGPT, Gemini hoặc DeepSeek khi lệnh chạy quá lâu hoặc bị treo.
 - **Bảo Vệ Lệnh Nguy Hiểm (Safe Guardrails)**: Tự động chặn các lệnh có nguy cơ phá hủy hệ thống (`rm -rf /`, `mkfs`, fork bombs, v.v.).
 - **Phiên Làm Việc Bền Vững (`Persistent Session`)**:
   - Tự động ghi nhớ thư mục làm việc (`cwd`) theo từng cuộc hội thoại (`X-Session-Id`). Khi AI chạy `cd <project>`, các lượt sau tiếp tục ngay tại thư mục đó.
@@ -95,11 +95,11 @@ Server sẽ in ra thông tin:
 
 ---
 
-### 3. Bắt Đầu Làm Việc Với ChatGPT hoặc Gemini
+### 3. Bắt Đầu Làm Việc Với ChatGPT, Gemini hoặc DeepSeek
 
-1. Truy cập [ChatGPT](https://chatgpt.com) hoặc [Gemini](https://gemini.google.com).
+1. Truy cập [ChatGPT](https://chatgpt.com), [Gemini](https://gemini.google.com), hoặc [DeepSeek](https://chat.deepseek.com).
 2. Bạn sẽ thấy thanh nổi `⚡ Local Shell` ở góc phải dưới màn hình.
-3. Bấm **"Copy Prompt"** (trên thanh nổi hoặc trong popup extension) và gửi cho ChatGPT hoặc Gemini:
+3. Bấm **"Copy Prompt"** (trên thanh nổi hoặc trong popup extension) và gửi cho AI:
 
 ~~~markdown
 Bạn đang kết nối với máy thật của tôi qua **Local Shell Bridge**.
@@ -129,7 +129,7 @@ ls -la
 - `cls-file undo <path>` / `cls-file history <path>` — hoàn tác hoặc xem lịch sử backup
 ~~~
 
-4. ChatGPT và Gemini giờ đây có thể xuất các lệnh bash (và dùng trực tiếp lệnh `cls-file`) để kiểm tra thư mục, đọc/sửa code chính xác, chạy test hoặc build project, và tiện ích sẽ tự động thực thi và trả kết quả về!
+4. ChatGPT, Gemini và DeepSeek giờ đây có thể xuất các lệnh bash (và dùng trực tiếp lệnh `cls-file`) để kiểm tra thư mục, đọc/sửa code chính xác, chạy test hoặc build project, và tiện ích sẽ tự động thực thi và trả kết quả về!
 
 ---
 
