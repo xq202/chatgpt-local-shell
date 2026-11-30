@@ -6,6 +6,7 @@
     serverUrl: "http://127.0.0.1:19888",
     token: "",
     cwd: "",
+    permissionMode: "read-only", // "read-only" | "auto-edit" | "full-auto" | "off"
     autoRun: false,
     autoRunReadOnly: true,
     autoSend: true,
@@ -51,12 +52,37 @@ Quy tắc:
   let config = { ...DEFAULT_CONFIG };
   let isOnline = false;
   let pillDot = null;
-  let autoRunBtn = null;
+  let modeSelectEl = null;
+  let stepBudgetBtn = null;
   let stopAllBtn = null;
   let autoStatusEl = null;
   let consecutiveAutoRuns = 0;
   let lastAutoStatus = "";
   let pendingSessionReset = false;
+
+  const STEP_BUDGET_PRESETS = [5, 10, 20, 50];
+  const PERMISSION_MODES = [
+    { value: "read-only", label: "Mode: Read-Only", short: "Read-Only" },
+    { value: "auto-edit", label: "Mode: Auto-Edit", short: "Auto-Edit" },
+    { value: "full-auto", label: "Mode: Full-Auto", short: "Full-Auto" },
+    { value: "off", label: "Mode: Manual", short: "Manual" },
+  ];
+
+  function getEffectivePermissionMode(cfg = config) {
+    if (cfg.permissionMode && ["read-only", "auto-edit", "full-auto", "off"].includes(cfg.permissionMode)) {
+      return cfg.permissionMode;
+    }
+    if (cfg.autoRun) return "full-auto";
+    if (cfg.autoRunReadOnly) return "read-only";
+    return "off";
+  }
+
+  function modeToLegacyFlags(mode) {
+    if (mode === "full-auto") return { permissionMode: "full-auto", autoRun: true, autoRunReadOnly: true };
+    if (mode === "auto-edit") return { permissionMode: "auto-edit", autoRun: false, autoRunReadOnly: true };
+    if (mode === "read-only") return { permissionMode: "read-only", autoRun: false, autoRunReadOnly: true };
+    return { permissionMode: "off", autoRun: false, autoRunReadOnly: false };
+  }
 
   function getSessionId() {
     const path = location.pathname || "";
@@ -255,7 +281,7 @@ Quy tắc:
 
     if (cmd === "cls-file") {
       const sub = args[0];
-      return sub === "read" || sub === "search" || sub === "history";
+      return sub === "read" || sub === "r" || sub === "outline" || sub === "o" || sub === "search" || sub === "s" || sub === "history" || sub === "h";
     }
 
     if (cmd === "find") {
@@ -319,8 +345,91 @@ Quy tắc:
     return segments.every((seg) => isSingleSegmentReadOnly(seg));
   }
 
+  const SAFE_TEST_CMDS = new Set([
+    "bun",
+    "npm",
+    "pnpm",
+    "yarn",
+    "npx",
+    "pytest",
+    "vitest",
+    "jest",
+    "cargo",
+    "go",
+    "tsc",
+    "eslint",
+    "prettier",
+    "ruff",
+    "mypy",
+  ]);
+
+  const SAFE_TEST_SUBCMDS = new Set([
+    "test",
+    "check",
+    "typecheck",
+    "lint",
+    "build",
+    "fmt",
+    "format",
+    "vet",
+    "clippy",
+    "verify",
+  ]);
+
+  function isSingleSegmentAutoEditSafe(seg) {
+    if (isSingleSegmentReadOnly(seg)) return true;
+    const cleaned = seg.replace(/^\s*#.*$/, "").trim();
+    if (!cleaned) return true;
+    const tokens = tokenizeSegment(cleaned);
+    if (!tokens.length) return false;
+
+    let idx = 0;
+    while (idx < tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[idx])) {
+      idx++;
+    }
+    if (idx >= tokens.length) return false;
+
+    const cmd = tokens[idx];
+    const args = tokens.slice(idx + 1);
+
+    // Allow all cls-file operations (read, outline, search, patch, multi-patch, replace-lines, write, append, history, undo)
+    if (cmd === "cls-file") {
+      return true;
+    }
+
+    // Allow mkdir -p for scaffolding new directories inside project
+    if (cmd === "mkdir") {
+      return true;
+    }
+
+    // Allow local test / lint / typecheck / build runners (block install/publish/deploy/exec)
+    if (SAFE_TEST_CMDS.has(cmd)) {
+      if (cmd === "tsc" || cmd === "eslint" || cmd === "prettier" || cmd === "pytest" || cmd === "vitest" || cmd === "jest" || cmd === "ruff" || cmd === "mypy") {
+        return true;
+      }
+      const sub = args[0] === "run" ? args[1] : args[0];
+      return Boolean(sub && SAFE_TEST_SUBCMDS.has(sub));
+    }
+
+    return false;
+  }
+
+  function classifyCommandTier(command) {
+    const raw = String(command || "").trim();
+    if (!raw) return "exec";
+    if (isReadOnlyCommand(raw)) return "read-only";
+
+    // Strip heredoc bodies before splitting shell segments so heredoc content doesn't break segment check
+    const withoutHeredocBodies = raw.replace(/<<-?\s*['"]?([A-Za-z0-9_]+)['"]?[\s\S]*?\n\1(?=\s*$|\s*[;&|])/g, "");
+    const segments = splitShellSegments(withoutHeredocBodies);
+    if (segments && segments.length > 0 && segments.every((seg) => isSingleSegmentAutoEditSafe(seg))) {
+      return "auto-edit";
+    }
+    return "exec";
+  }
+
   function isAutoModeActive() {
-    return Boolean(config.autoRun || config.autoRunReadOnly);
+    return getEffectivePermissionMode() !== "off";
   }
 
   // Track active execution controllers for cancellation
@@ -1098,13 +1207,21 @@ Quy tắc:
     tagSpan.textContent = lang;
 
     const cmdText = (codeEl.textContent || "").trim();
-    const readOnly = isReadOnlyCommand(cmdText);
+    const tier = classifyCommandTier(cmdText);
     const tierSpan = document.createElement("span");
-    tierSpan.className = readOnly ? "cls-tag readonly" : "cls-tag exec";
-    tierSpan.textContent = readOnly ? "Read-only" : "Write / Exec";
-    tierSpan.title = readOnly
-      ? "Lệnh chỉ đọc an toàn (tự chạy khi bật Read-only Auto)"
-      : "Lệnh thay đổi file hoặc thực thi tiến trình";
+    if (tier === "read-only") {
+      tierSpan.className = "cls-tag readonly";
+      tierSpan.textContent = "Read-only";
+      tierSpan.title = "Lệnh chỉ đọc an toàn (tự chạy ở chế độ Read-Only, Auto-Edit, Full-Auto)";
+    } else if (tier === "auto-edit") {
+      tierSpan.className = "cls-tag autoedit";
+      tierSpan.textContent = "Safe Edit / Test";
+      tierSpan.title = "Lệnh sửa file qua cls-file hoặc chạy test/typecheck (tự chạy ở chế độ Auto-Edit & Full-Auto)";
+    } else {
+      tierSpan.className = "cls-tag exec";
+      tierSpan.textContent = "Shell Exec";
+      tierSpan.title = "Lệnh shell tổng quát (chỉ tự chạy ở chế độ Full-Auto)";
+    }
 
     left.appendChild(titleSpan);
     left.appendChild(tagSpan);
@@ -1359,20 +1476,24 @@ Quy tắc:
       }
 
       const cmdText = (codeEl.textContent || "").trim();
-      const readOnly = isReadOnlyCommand(cmdText);
+      const tier = classifyCommandTier(cmdText);
+      const mode = getEffectivePermissionMode();
 
-      // Permission check: if full autoRun is off, only allow read-only commands when autoRunReadOnly is on
-      if (!config.autoRun) {
-        if (!config.autoRunReadOnly || !readOnly) {
-          message.dataset.clsAutoProcessed = "done";
-          setAutoStatus("Approval needed", "Lệnh ghi/thực thi cần bấm Run thủ công.");
-          return;
-        }
+      const allowedByMode =
+        mode === "full-auto" ||
+        (mode === "auto-edit" && (tier === "read-only" || tier === "auto-edit")) ||
+        (mode === "read-only" && tier === "read-only");
+
+      if (!allowedByMode) {
+        message.dataset.clsAutoProcessed = "done";
+        const neededMode = tier === "auto-edit" ? "Auto-Edit" : "Full-Auto";
+        setAutoStatus("Approval needed", `Chế độ hiện tại (${mode}) yêu cầu bấm Run thủ công cho lệnh ${tier} (hoặc chuyển sang ${neededMode}).`);
+        return;
       }
 
       const maxRuns = Math.min(Math.max(Number(config.maxAutoRuns) || 10, 1), 50);
       if (consecutiveAutoRuns >= maxRuns) {
-        await chrome.storage.local.set({ autoRun: false, autoRunReadOnly: false });
+        await chrome.storage.local.set(modeToLegacyFlags("off"));
         setAutoStatus("Limit reached", `Đã đạt giới hạn ${maxRuns} lượt Auto liên tiếp.`);
         return;
       }
@@ -1386,8 +1507,9 @@ Quy tắc:
 
       message.dataset.clsAutoProcessed = "done";
       consecutiveAutoRuns += 1;
-      const modeLabel = config.autoRun ? "Auto" : "Read-only";
-      setAutoStatus("Running", `${modeLabel} lượt ${consecutiveAutoRuns}/${maxRuns}.`);
+      updatePillUI();
+      const modeLabel = PERMISSION_MODES.find((m) => m.value === mode)?.short || mode;
+      setAutoStatus("Running", `${modeLabel} bước ${consecutiveAutoRuns}/${maxRuns}.`);
       await executeBlock(preEl, codeEl, barBtn, "auto");
     } finally {
       autoRunProcessing = false;
@@ -1411,7 +1533,8 @@ Quy tắc:
 
     if (isInitialScan) {
       rememberExistingAssistantMessages();
-      const readyLabel = config.autoRun ? "Ready" : config.autoRunReadOnly ? "RO Ready" : "Disabled";
+      const mode = getEffectivePermissionMode();
+      const readyLabel = mode === "off" ? "Manual" : "Ready";
       setAutoStatus(readyLabel, "Sẵn sàng nhận diện lệnh.");
       return;
     }
@@ -1426,27 +1549,31 @@ Quy tắc:
   }
 
   function updatePillUI() {
+    const mode = getEffectivePermissionMode();
+    const maxRuns = Math.min(Math.max(Number(config.maxAutoRuns) || 10, 1), 50);
+
     if (pillDot) {
       pillDot.className = isOnline ? "cls-dot ok" : "cls-dot";
       pillDot.title = isOnline ? "Local Runner: Online" : "Local Runner: Offline";
     }
-    if (autoRunBtn) {
-      if (config.autoRun) {
-        autoRunBtn.textContent = "Auto: FULL";
-        autoRunBtn.className = "cls-pill-btn active";
-        autoRunBtn.title = "Đang tự chạy mọi lệnh (bấm để chuyển sang Read-only)";
-      } else if (config.autoRunReadOnly) {
-        autoRunBtn.textContent = "Auto: RO";
-        autoRunBtn.className = "cls-pill-btn active";
-        autoRunBtn.title = "Chỉ tự chạy lệnh Read-only (bấm để bật Full Auto)";
-      } else {
-        autoRunBtn.textContent = "Auto: OFF";
-        autoRunBtn.className = "cls-pill-btn";
-        autoRunBtn.title = "Tắt Auto (bấm để bật Read-only Auto)";
-      }
+    if (modeSelectEl) {
+      modeSelectEl.value = mode;
+      modeSelectEl.className = `cls-pill-select mode-${mode}`;
+      const descMap = {
+        "read-only": "Read-Only: Chỉ tự chạy lệnh đọc (read, outline, search, git status)",
+        "auto-edit": "Auto-Edit: Tự sửa file (cls-file) & chạy test/typecheck; hỏi xác nhận lệnh shell khác",
+        "full-auto": "Full-Auto: Tự chạy mọi lệnh trong ALLOWED_ROOT",
+        off: "Manual: Tắt tự động chạy, bấm Run thủ công cho mọi lệnh",
+      };
+      modeSelectEl.title = descMap[mode] || "Chọn chế độ quyền tự hành";
+    }
+    if (stepBudgetBtn) {
+      stepBudgetBtn.textContent = `Step ${consecutiveAutoRuns}/${maxRuns}`;
+      stepBudgetBtn.className = consecutiveAutoRuns >= maxRuns ? "cls-pill-btn danger" : "cls-pill-btn";
+      stepBudgetBtn.title = `Giới hạn bước tự hành liên tiếp: ${consecutiveAutoRuns}/${maxRuns}. Bấm để đổi ngưỡng (${STEP_BUDGET_PRESETS.join("/")}) hoặc reset bộ đếm.`;
     }
     if (autoStatusEl && !lastAutoStatus) {
-      autoStatusEl.textContent = config.autoRun ? "Ready" : config.autoRunReadOnly ? "RO Ready" : "Disabled";
+      autoStatusEl.textContent = mode === "off" ? "Manual" : "Ready";
     }
   }
 
@@ -1480,7 +1607,7 @@ Quy tắc:
     let initialTop = 0;
 
     el.addEventListener("mousedown", (e) => {
-      if (e.target.tagName === "BUTTON") return;
+      if (e.target.tagName === "BUTTON" || e.target.tagName === "SELECT" || e.target.tagName === "OPTION") return;
       isDragging = true;
       startX = e.clientX;
       startY = e.clientY;
@@ -1537,18 +1664,35 @@ Quy tắc:
     stopAllBtn.style.display = "none";
     stopAllBtn.addEventListener("click", () => cancelAllActiveExecutions());
 
-    autoRunBtn = document.createElement("button");
-    autoRunBtn.type = "button";
-    autoRunBtn.className = "cls-pill-btn";
-    autoRunBtn.addEventListener("click", async () => {
-      // Cycle 3 modes: OFF -> RO (Read-only) -> FULL -> OFF
-      if (!config.autoRun && !config.autoRunReadOnly) {
-        await chrome.storage.local.set({ autoRunReadOnly: true, autoRun: false });
-      } else if (!config.autoRun && config.autoRunReadOnly) {
-        await chrome.storage.local.set({ autoRun: true, autoRunReadOnly: true });
-      } else {
-        await chrome.storage.local.set({ autoRun: false, autoRunReadOnly: false });
+    modeSelectEl = document.createElement("select");
+    modeSelectEl.className = "cls-pill-select";
+    for (const item of PERMISSION_MODES) {
+      const opt = document.createElement("option");
+      opt.value = item.value;
+      opt.textContent = item.label;
+      modeSelectEl.appendChild(opt);
+    }
+    modeSelectEl.value = getEffectivePermissionMode();
+    modeSelectEl.addEventListener("change", async () => {
+      const nextMode = modeSelectEl.value;
+      consecutiveAutoRuns = 0;
+      await chrome.storage.local.set(modeToLegacyFlags(nextMode));
+    });
+
+    stepBudgetBtn = document.createElement("button");
+    stepBudgetBtn.type = "button";
+    stepBudgetBtn.className = "cls-pill-btn";
+    stepBudgetBtn.addEventListener("click", async () => {
+      const currentMax = Math.min(Math.max(Number(config.maxAutoRuns) || 10, 1), 50);
+      if (consecutiveAutoRuns > 0) {
+        consecutiveAutoRuns = 0;
+        updatePillUI();
+        setAutoStatus("Reset", `Đã đặt lại bộ đếm bước (0/${currentMax}).`);
+        return;
       }
+      const nextIdx = (STEP_BUDGET_PRESETS.indexOf(currentMax) + 1) % STEP_BUDGET_PRESETS.length;
+      const nextMax = STEP_BUDGET_PRESETS[nextIdx];
+      await chrome.storage.local.set({ maxAutoRuns: nextMax });
     });
 
     const copyBtn = document.createElement("button");
@@ -1599,7 +1743,8 @@ Quy tắc:
     pill.appendChild(label);
     pill.appendChild(autoStatusEl);
     pill.appendChild(stopAllBtn);
-    pill.appendChild(autoRunBtn);
+    pill.appendChild(modeSelectEl);
+    pill.appendChild(stepBudgetBtn);
     pill.appendChild(copyBtn);
     pill.appendChild(dashBtn);
     document.body.appendChild(pill);

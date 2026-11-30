@@ -2,12 +2,29 @@ const DEFAULT_CONFIG = {
   serverUrl: "http://127.0.0.1:19888",
   token: "",
   cwd: "",
+  permissionMode: "read-only",
   autoRun: false,
   autoRunReadOnly: true,
   autoSend: true,
   stopOnError: false,
   maxAutoRuns: 10,
 };
+
+function getEffectivePermissionMode(cfg) {
+  if (cfg.permissionMode && ["read-only", "auto-edit", "full-auto", "off"].includes(cfg.permissionMode)) {
+    return cfg.permissionMode;
+  }
+  if (cfg.autoRun) return "full-auto";
+  if (cfg.autoRunReadOnly) return "read-only";
+  return "off";
+}
+
+function modeToLegacyFlags(mode) {
+  if (mode === "full-auto") return { permissionMode: "full-auto", autoRun: true, autoRunReadOnly: true };
+  if (mode === "auto-edit") return { permissionMode: "auto-edit", autoRun: false, autoRunReadOnly: true };
+  if (mode === "read-only") return { permissionMode: "read-only", autoRun: false, autoRunReadOnly: true };
+  return { permissionMode: "off", autoRun: false, autoRunReadOnly: false };
+}
 
 const SYSTEM_PROMPT = `Bạn đang làm việc với cầu nối Local Shell trên máy tính của tôi, dùng trong ChatGPT hoặc Google Gemini.
 Khi cần kiểm tra file, đọc code, sửa file hoặc chạy lệnh trên máy tôi, hãy xuất ĐÚNG một code block có ngôn ngữ là \`shell-exec\` chứa lệnh bash cần chạy, ví dụ:
@@ -70,8 +87,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   const serverUrlInput = document.getElementById("serverUrl");
   const tokenInput = document.getElementById("token");
   const cwdInput = document.getElementById("cwd");
-  const autoRunReadOnlyInput = document.getElementById("autoRunReadOnly");
-  const autoRunInput = document.getElementById("autoRun");
+  const permissionModeSelect = document.getElementById("permissionMode");
   const autoSendInput = document.getElementById("autoSend");
   const stopOnErrorInput = document.getElementById("stopOnError");
   const maxAutoRunsInput = document.getElementById("maxAutoRuns");
@@ -80,8 +96,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   serverUrlInput.value = cfg.serverUrl || DEFAULT_CONFIG.serverUrl;
   tokenInput.value = cfg.token || "";
   cwdInput.value = cfg.cwd || "";
-  autoRunReadOnlyInput.checked = cfg.autoRunReadOnly !== false;
-  autoRunInput.checked = Boolean(cfg.autoRun);
+  permissionModeSelect.value = getEffectivePermissionMode(cfg);
   autoSendInput.checked = Boolean(cfg.autoSend);
   stopOnErrorInput.checked = Boolean(cfg.stopOnError);
   maxAutoRunsInput.value = Number(cfg.maxAutoRuns) || 10;
@@ -134,12 +149,12 @@ document.addEventListener("DOMContentLoaded", async () => {
 
   // Save config
   document.getElementById("saveBtn").addEventListener("click", async () => {
+    const modeFlags = modeToLegacyFlags(permissionModeSelect.value);
     const next = {
       serverUrl: serverUrlInput.value.trim() || DEFAULT_CONFIG.serverUrl,
       token: tokenInput.value.trim(),
       cwd: cwdInput.value.trim(),
-      autoRunReadOnly: autoRunReadOnlyInput.checked,
-      autoRun: autoRunInput.checked,
+      ...modeFlags,
       autoSend: autoSendInput.checked,
       stopOnError: stopOnErrorInput.checked,
       maxAutoRuns: Math.min(Math.max(Number(maxAutoRunsInput.value) || 10, 1), 50),

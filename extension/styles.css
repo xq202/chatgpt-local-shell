@@ -42,6 +42,12 @@
   border-color: rgba(16, 185, 129, 0.35);
 }
 
+.cls-tag.autoedit {
+  background: rgba(59, 130, 246, 0.16);
+  color: #60a5fa;
+  border-color: rgba(59, 130, 246, 0.4);
+}
+
 .cls-tag.exec {
   background: rgba(245, 158, 11, 0.14);
   color: #fbbf24;
@@ -215,6 +221,42 @@
 
 .cls-pill-btn:hover {
   background: #334155;
+}
+
+.cls-pill-select {
+  padding: 3px 8px;
+  border-radius: 9999px;
+  border: 1px solid #475569;
+  background: #1e293b;
+  color: #e2e8f0;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  outline: none;
+  transition: all 0.15s;
+}
+
+.cls-pill-select.mode-read-only {
+  background: rgba(16, 185, 129, 0.18);
+  border-color: rgba(16, 185, 129, 0.45);
+  color: #6ee7b7;
+}
+
+.cls-pill-select.mode-auto-edit {
+  background: rgba(37, 99, 235, 0.25);
+  border-color: #3b82f6;
+  color: #93c5fd;
+}
+
+.cls-pill-select.mode-full-auto {
+  background: rgba(245, 158, 11, 0.22);
+  border-color: rgba(245, 158, 11, 0.5);
+  color: #fcd34d;
+}
+
+.cls-pill-select option {
+  background: #0f172a;
+  color: #f1f5f9;
 }
 
 .cls-pill-btn.active {

@@ -241,23 +241,15 @@
   <div class="toggles-card">
     <div class="check-row">
       <div>
-        <span>Tự chạy lệnh chỉ đọc (Read-only Auto)</span>
-        <small>Tự chạy ls, cat, cls-file read/search, git status</small>
+        <span>Chế độ quyền tự hành (Permission Mode)</span>
+        <small>Read-Only (chỉ đọc) · Auto-Edit (sửa file & test) · Full-Auto (toàn quyền)</small>
       </div>
-      <label class="switch">
-        <input id="autoRunReadOnly" type="checkbox" />
-        <span class="slider"></span>
-      </label>
-    </div>
-    <div class="check-row">
-      <div>
-        <span>Tự động chạy tất cả (Full Auto-run)</span>
-        <small>Tự thực thi cả lệnh ghi file & chạy build/test</small>
-      </div>
-      <label class="switch">
-        <input id="autoRun" type="checkbox" />
-        <span class="slider"></span>
-      </label>
+      <select id="permissionMode" style="background:#0f172a; color:#f8fafc; border:1px solid #334155; border-radius:6px; padding:4px 8px; font-size:12px;">
+        <option value="read-only">Read-Only</option>
+        <option value="auto-edit">Auto-Edit</option>
+        <option value="full-auto">Full-Auto</option>
+        <option value="off">Manual (Tắt Auto)</option>
+      </select>
     </div>
     <div class="check-row">
       <div>
