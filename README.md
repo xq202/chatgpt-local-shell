@@ -1,22 +1,25 @@
-# ⚡ ChatGPT Local Shell (Codex Bridge) v1.2.0
+# ⚡ ChatGPT + Gemini Local Shell (Codex Bridge) v1.3.0
 
-> Cầu nối an toàn và hiệu năng cao cho phép **ChatGPT Web** thực thi các lệnh bash/shell trực tiếp trên máy tính của bạn (tương tự OpenAI Codex / Claude Computer Use), đồng thời tự động nhận diện và gửi lại kết quả terminal cho AI tiếp tục công việc.
+> Cầu nối an toàn và hiệu năng cao cho phép **ChatGPT và Google Gemini Web** thực thi các lệnh bash/shell trực tiếp trên máy tính của bạn (tương tự OpenAI Codex / Claude Computer Use), đồng thời tự động nhận diện và gửi lại kết quả terminal cho AI tiếp tục công việc.
 
 ---
 
-## 🌟 Tính Năng Nổi Bật (v1.2.0)
+## 🌟 Tính Năng Nổi Bật (v1.3.0)
 
 - **Web Dashboard Trực Quan**: Truy cập `http://127.0.0.1:19888` để xem trạng thái runner, cấu hình, lịch sử thực thi lệnh và test lệnh tương tác.
-- **Dừng Lệnh Linh Hoạt (Cancel / Kill Process)**: Hỗ trợ nút "Dừng" ngay trên giao diện code block của ChatGPT khi lệnh chạy quá lâu hoặc bị treo.
+- **Dừng Lệnh Linh Hoạt (Cancel / Kill Process)**: Hỗ trợ nút "Dừng" ngay trên giao diện code block của ChatGPT hoặc Gemini khi lệnh chạy quá lâu hoặc bị treo.
 - **Bảo Vệ Lệnh Nguy Hiểm (Safe Guardrails)**: Tự động chặn các lệnh có nguy cơ phá hủy hệ thống (`rm -rf /`, `mkfs`, fork bombs, v.v.).
-- **Tự Động Chạy (Auto-run) & Gửi (Auto-send)**:
-  - Chỉ tự động chạy code block mới nhất sau khi ChatGPT hoàn tất streaming.
-  - Tự động dán output `[Local Shell Result]` vào composer và bấm Send.
-  - Cơ chế bảo vệ bản nháp: không bao giờ ghi đè nếu người dùng đang gõ dở văn bản.
+- **Phiên Làm Việc Bền Vững (`Persistent Session`)**:
+  - Tự động ghi nhớ thư mục làm việc (`cwd`) theo từng cuộc hội thoại (`X-Session-Id`). Khi AI chạy `cd <project>`, các lượt sau tiếp tục ngay tại thư mục đó.
+- **Tự Động Chạy Phân Tầng (`Auto: RO` / `Auto: FULL` / `Auto: OFF`) & Gửi (`Auto-send`)**:
+  - Mặc định bật **Read-only Auto (`Auto: RO`)**: tự động thực thi các lệnh đọc an toàn (`cls-file read/search/history`, `ls`, `cat`, `rg`, `git status/diff/log`) và gắn nhãn **`Read-only`** / **`Write / Exec`** trên từng code block.
+  - Chỉ tự động chạy code block mới nhất sau khi ChatGPT hoặc Gemini hoàn tất streaming, bảo vệ bản nháp nếu bạn đang gõ dở.
+- **Nạp Ngữ Cảnh Dự Án Tự Động (`GET /context`)**:
+  - Bấm **Prompt** trên thanh nổi hoặc popup để sao chép System Prompt kèm sẵn `cwd`, trạng thái Git, cây thư mục 2 cấp và nội dung `AGENTS.md` / `README.md`.
 - **Thanh Điều Khiển Nổi (Draggable Floating Pill)**:
   - Hiển thị trạng thái kết nối Online/Offline với chấm đèn LED.
   - Có thể kéo thả (drag & drop) đến bất kỳ vị trí nào trên màn hình.
-  - Phím tắt bật/tắt Auto-run, Copy System Prompt, Mở Web Dashboard.
+  - Phím tắt chuyển chế độ `Auto: RO` / `FULL` / `OFF`, Copy Prompt + Context, Mở Web Dashboard.
 - **Hỗ Trợ Đa Ngôn Ngữ Block**: Nhận diện `shell-exec`, `bash`, `sh`, `zsh`, `shell`, `terminal`, `console`.
 - **An Toàn Tuyệt Đối**:
   - Giới hạn thư mục thực thi trong `ALLOWED_ROOT` (mặc định `~/Projects`).
@@ -29,7 +32,7 @@
 
 ```mermaid
 flowchart LR
-    A[ChatGPT Web UI\nchatgpt.com] <-->|Content Script\n& Floating Pill| B[Chrome Extension\nManifest V3]
+    A[ChatGPT + Gemini Web UI] <-->|Content Script\n& Floating Pill| B[Chrome Extension\nManifest V3]
     B <-->|HTTP REST + Bearer Token\nhttp://127.0.0.1:19888| C[Bun Runner Server\nserver.ts]
     C <-->|Bun.spawn / bash| D[Hệ Thống Cục Bộ\nALLOWED_ROOT: ~/Projects]
     E[Trình Duyệt] -->|Web Dashboard| C
@@ -57,7 +60,7 @@ bun run dev
 Server sẽ in ra thông tin:
 ```text
 ======================================================
-🚀 [chatgpt-local-shell v1.2.0] Runner started!
+🚀 [chatgpt-local-shell v1.3.0] Runner started!
 🌐 Dashboard:    http://127.0.0.1:19888
 📂 Allowed Root: /home/username/Projects
 🔑 Auth Token:   fef03a72472020dd841a4093de4e2928c1cc013c9c0de700
@@ -82,30 +85,55 @@ Server sẽ in ra thông tin:
 
 ---
 
-### 3. Bắt Đầu Làm Việc Với ChatGPT
+### 3. Bắt Đầu Làm Việc Với ChatGPT hoặc Gemini
 
-1. Truy cập [https://chatgpt.com](https://chatgpt.com).
+1. Truy cập [ChatGPT](https://chatgpt.com) hoặc [Gemini](https://gemini.google.com).
 2. Bạn sẽ thấy thanh nổi `⚡ Local Shell` ở góc phải dưới màn hình.
-3. Bấm **"Copy Prompt"** (trên thanh nổi hoặc trong popup extension) và gửi cho ChatGPT:
+3. Bấm **"Copy Prompt"** (trên thanh nổi hoặc trong popup extension) và gửi cho ChatGPT hoặc Gemini:
 
-```markdown
-Bạn đang làm việc với một cầu nối shell cục bộ trên máy tính của tôi (giống Codex).
+~~~markdown
+Bạn đang làm việc với cầu nối Local Shell trên máy tính của tôi, dùng trong ChatGPT hoặc Google Gemini.
 Khi cần kiểm tra file, đọc code, sửa file hoặc chạy lệnh trên máy tôi, hãy xuất ĐÚNG một code block có ngôn ngữ là `shell-exec` chứa lệnh bash cần chạy, ví dụ:
 
-```shell-exec
+~~~shell-exec
 ls -la
-```
+~~~
+
+Công cụ thao tác file có sẵn (ưu tiên dùng thay vì sed/awk/bun -e):
+- `cls-file read <path> [start] [end]` : đọc file kèm số dòng (mặc định tối đa 250 dòng/lần)
+- `cls-file search <pattern> [path]` : tìm chuỗi/regex trong thư mục
+- `cls-file patch <path> <<'EOF'` : sửa chính xác theo khối `<<<<<<< SEARCH ... ======= ... >>>>>>> REPLACE`
+- `cls-file replace-lines <path> <start> <end> <<'EOF'` : thay thế khoảng dòng
+- `cls-file write <path> <<'EOF'` : tạo mới hoặc ghi đè file an toàn
+- `cls-file undo <path>` / `cls-file history <path>` : hoàn tác thay đổi gần nhất hoặc xem lịch sử backup
 
 Quy tắc:
 - Chỉ xuất lệnh `shell-exec` khi cần thao tác trên máy thật, KHÔNG dùng sandbox nội bộ của bạn.
+- Thư mục làm việc (`cwd`) được giữ xuyên suốt phiên chat: nếu đã `cd <project>`, các lượt sau không cần `cd` lại.
 - Chờ tôi (hoặc extension) gửi lại kết quả `[Local Shell Result]` rồi mới tiếp tục bước tiếp theo.
 - Ưu tiên lệnh ngắn gọn, an toàn, không in output quá dài.
-```
+~~~
 
-4. ChatGPT giờ đây có thể xuất các lệnh bash để kiểm tra thư mục, tạo file, chạy test hoặc build project, và tiện ích sẽ tự động thực thi và trả kết quả về!
+4. ChatGPT và Gemini giờ đây có thể xuất các lệnh bash (và dùng trực tiếp lệnh `cls-file`) để kiểm tra thư mục, đọc/sửa code chính xác, chạy test hoặc build project, và tiện ích sẽ tự động thực thi và trả kết quả về!
 
 ---
 
+## 🧰 Công Cụ Thao Tác File (`cls-file`)
+
+Runner tự động thêm `scripts/` vào `PATH` khi chạy lệnh, giúp AI đọc và sửa file an toàn bên trong `ALLOWED_ROOT` mà không cần viết các lệnh `sed` hay `bun -e` dài dòng:
+
+| Lệnh | Chức Năng |
+|---|---|
+| `cls-file read <path> [start] [end]` | Đọc file kèm số dòng (hỗ trợ cú pháp `<path>:start-end`, mặc định tối đa 250 dòng/lần) |
+| `cls-file search <pattern> [path] [--regex]` | Tìm chuỗi hoặc biểu thức chính quy trong thư mục (bỏ qua `.git`, `node_modules`) |
+| `cls-file patch <path> [--all] <<'EOF'` | Áp dụng khối `<<<<<<< SEARCH` / `=======` / `>>>>>>> REPLACE` chính xác và ghi file nguyên tử |
+| `cls-file replace-lines <path> <start> <end> <<'EOF'` | Thay thế khoảng dòng từ `start` đến `end` |
+| `cls-file write <path> <<'EOF'` | Tạo mới hoặc ghi đè file nguyên tử (tự chụp snapshot trước khi ghi) |
+| `cls-file append <path> <<'EOF'` | Nối thêm nội dung vào cuối file (tự chụp snapshot trước khi ghi) |
+| `cls-file history <path>` | Liệt kê các mốc backup tự động của file trong `.cls-backups` |
+| `cls-file undo <path> [snapshotId]` | Hoàn tác file về phiên bản trước đó (hoặc xóa file mới tạo) |
+
+---
 ## 📡 Danh Sách API Endpoints Của Runner
 
 | Method | Endpoint | Auth | Mô Tả |
@@ -113,10 +141,11 @@ Quy tắc:
 | `GET` | `/` | Không | Web Dashboard trực quan |
 | `GET` | `/health` | Không | Kiểm tra trạng thái server, port, phiên bản |
 | `GET` | `/info` | Có | Thông tin hệ điều hành, user, danh sách thư mục con trong `ALLOWED_ROOT` |
+| `GET` | `/context` | Có | Lấy ngữ cảnh dự án (`cwd`, nhánh & trạng thái Git, cây thư mục, `AGENTS.md`/`README.md`) |
+| `GET` / `DELETE` | `/session` | Có | Xem hoặc đặt lại trạng thái thư mục làm việc (`cwd`) của phiên chat |
 | `GET` | `/history` | Có | Danh sách các lệnh đã thực thi gần nhất |
-| `POST` | `/exec` | Có | Thực thi lệnh bash (`{ command, cwd?, timeoutMs?, executionId?, force? }`) |
+| `POST` | `/exec` | Có | Thực thi lệnh bash (`{ command, cwd?, sessionId?, timeoutMs?, executionId?, force? }`) |
 | `POST` | `/cancel` | Có | Hủy tiến trình đang chạy (`{ executionId }`) |
-
 ---
 
 ## 🛡️ Cơ Chế Bảo Mật

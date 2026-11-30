@@ -3,7 +3,7 @@ import * as path from "node:path";
 import * as os from "node:os";
 import * as crypto from "node:crypto";
 
-const VERSION = "1.2.0";
+const VERSION = "1.3.0";
 const HOST = process.env.HOST || "127.0.0.1";
 const PORT = Number(process.env.PORT || 19888);
 
@@ -26,6 +26,31 @@ function resolveInitialAllowedRoot(): string {
   } catch {}
 
   return fs.realpathSync(os.homedir());
+}
+
+function resolveShellBinary(): string {
+  if (process.env.CLS_SHELL?.trim()) {
+    return process.env.CLS_SHELL.trim();
+  }
+  if (process.platform === "win32") {
+    const gitBashCandidates = [
+      process.env.GIT_BASH_PATH,
+      "C:\\Program Files\\Git\\bin\\bash.exe",
+      "C:\\Program Files\\Git\\usr\\bin\\bash.exe",
+      "C:\\Program Files (x86)\\Git\\bin\\bash.exe",
+      path.join(os.homedir(), "AppData", "Local", "Programs", "Git", "bin", "bash.exe"),
+    ].filter(Boolean) as string[];
+
+    for (const candidate of gitBashCandidates) {
+      try {
+        if (fs.existsSync(candidate)) return candidate;
+      } catch {}
+    }
+    const foundBash = Bun.which("bash");
+    if (foundBash) return foundBash;
+    return "bash";
+  }
+  return process.env.SHELL || Bun.which("bash") || "bash";
 }
 
 const ALLOWED_ROOT = resolveInitialAllowedRoot();
@@ -73,6 +98,7 @@ function corsHeaders(req: Request): Record<string, string> {
   const origin = req.headers.get("origin") || "";
   const allowed =
     origin === "https://chatgpt.com" ||
+    origin === "https://gemini.google.com" ||
     origin.startsWith("chrome-extension://") ||
     origin.startsWith("moz-extension://") ||
     origin.startsWith("http://127.0.0.1") ||
@@ -80,8 +106,9 @@ function corsHeaders(req: Request): Record<string, string> {
 
   return {
     "Access-Control-Allow-Origin": allowed ? origin : "https://chatgpt.com",
-    "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-    "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Execution-Id",
+    "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
+    "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Execution-Id, X-Session-Id",
+    "Access-Control-Allow-Private-Network": "true",
     "Vary": "Origin",
   };
 }
@@ -120,6 +147,273 @@ function isCommandDangerous(cmd: string): boolean {
   return DANGEROUS_PATTERNS.some((pattern) => pattern.test(cmd.trim()));
 }
 
+interface InteractiveGuardResult {
+  blocked: boolean;
+  rule?: string;
+  reason?: string;
+  suggestion?: string;
+}
+
+function splitShellSegments(cmd: string): string[] {
+  // Split top-level command segments on &&, ||, ;, |, or newlines (outside quotes)
+  const segments: string[] = [];
+  let current = "";
+  let quote: "'" | '"' | null = null;
+  for (let i = 0; i < cmd.length; i++) {
+    const ch = cmd[i];
+    const prev = i > 0 ? cmd[i - 1] : "";
+    if (quote) {
+      current += ch;
+      if (ch === quote && prev !== "\\") {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      current += ch;
+      continue;
+    }
+    if (ch === "\n" || ch === ";") {
+      if (current.trim()) segments.push(current.trim());
+      current = "";
+      continue;
+    }
+    if ((ch === "&" && cmd[i + 1] === "&") || (ch === "|" && cmd[i + 1] === "|")) {
+      if (current.trim()) segments.push(current.trim());
+      current = "";
+      i++;
+      continue;
+    }
+    if (ch === "|") {
+      if (current.trim()) segments.push(current.trim());
+      current = "";
+      continue;
+    }
+    current += ch;
+  }
+  if (current.trim()) segments.push(current.trim());
+  return segments;
+}
+
+function tokenizeSegment(segment: string): string[] {
+  const tokens: string[] = [];
+  let current = "";
+  let quote: "'" | '"' | null = null;
+  for (let i = 0; i < segment.length; i++) {
+    const ch = segment[i];
+    const prev = i > 0 ? segment[i - 1] : "";
+    if (quote) {
+      if (ch === quote && prev !== "\\") {
+        quote = null;
+      } else {
+        current += ch;
+      }
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      if (current) {
+        tokens.push(current);
+        current = "";
+      }
+      continue;
+    }
+    current += ch;
+  }
+  if (current) tokens.push(current);
+  return tokens;
+}
+
+function checkInteractiveCommand(cmd: string): InteractiveGuardResult {
+  // If heredoc or input redirection is used, stdin is explicitly fed
+  const hasExplicitStdin = /<<-?\s*['"]?[a-zA-Z0-9_]+['"]?|<<<|\s<\s*\S+/.test(cmd);
+  const segments = splitShellSegments(cmd);
+
+  for (let segIdx = 0; segIdx < segments.length; segIdx++) {
+    const seg = segments[segIdx];
+    const rawTokens = tokenizeSegment(seg);
+    // Strip leading VAR=val env assignments
+    let idx = 0;
+    while (idx < rawTokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(rawTokens[idx])) {
+      idx++;
+    }
+    const tokens = rawTokens.slice(idx);
+    if (tokens.length === 0) continue;
+
+    const bin = path.basename(tokens[0]);
+    const args = tokens.slice(1);
+    const hasPipeIn = segIdx > 0 && cmd.includes("|");
+
+    // 1. Interactive terminal editors & TUI monitors
+    const tuiEditors = new Set(["vim", "vi", "nvim", "nano", "emacs", "pico", "joe", "micro"]);
+    if (tuiEditors.has(bin)) {
+      return {
+        blocked: true,
+        rule: "tui-editor",
+        reason: `Lệnh '${bin}' mở trình soạn thảo TUI tương tác và sẽ bị treo khi chạy ngầm.`,
+        suggestion: "Dùng `cls-file patch`, `cls-file replace-lines` hoặc `cls-file write` để sửa file không tương tác.",
+      };
+    }
+
+    const tuiMonitors = new Set(["top", "htop", "btop", "watch", "tmux", "screen"]);
+    if (tuiMonitors.has(bin)) {
+      return {
+        blocked: true,
+        rule: "tui-monitor",
+        reason: `Lệnh '${bin}' chạy giao diện theo dõi liên tục/tương tác và sẽ treo đến khi timeout.`,
+        suggestion: bin === "top" || bin === "htop" || bin === "btop"
+          ? "Dùng `ps aux --sort=-%mem | head -n 20` hoặc `top -b -n 1` để lấy snapshot một lần."
+          : "Chạy lệnh một lần thay vì mở phiên tương tác liên tục.",
+      };
+    }
+
+    // 2. Pagers without piped/batch mode
+    if ((bin === "less" || bin === "more" || bin === "man") && !hasPipeIn) {
+      return {
+        blocked: true,
+        rule: "pager",
+        reason: `Lệnh '${bin}' mở bộ phân trang (pager) chờ phím bấm từ người dùng.`,
+        suggestion: bin === "man"
+          ? `Dùng \`MANPAGER=cat man ${args.join(" ") || "<cmd>"}\` hoặc \`<cmd> --help\`.`
+          : `Dùng \`cls-file read ${args[0] || "<file>"}\` hoặc \`cat ${args.join(" ")}\`.`,
+      };
+    }
+
+    // 3. Remote interactive shells
+    if (bin === "ssh" || bin === "telnet" || bin === "ftp" || bin === "sftp") {
+      // Allow non-interactive ssh if BatchMode=yes and a remote command is supplied
+      const hasBatchMode = args.some((a) => /BatchMode=yes/i.test(a));
+      if (!hasBatchMode) {
+        return {
+          blocked: true,
+          rule: "remote-shell",
+          reason: `Lệnh '${bin}' có thể mở phiên từ xa hoặc dừng hỏi mật khẩu/host key.`,
+          suggestion: "Nếu cần chạy lệnh SSH tự động, dùng `ssh -o BatchMode=yes -o ConnectTimeout=10 user@host '<cmd>'`.",
+        };
+      }
+    }
+
+    // 4. Privilege escalation / password prompts
+    if (bin === "sudo") {
+      const hasNonInteractive = args.some((a) => a === "-n" || a === "--non-interactive" || a === "-S" || a === "--stdin");
+      if (!hasNonInteractive && !hasExplicitStdin) {
+        return {
+          blocked: true,
+          rule: "sudo-prompt",
+          reason: "Lệnh `sudo` không có cờ `-n` sẽ dừng lại chờ nhập mật khẩu và gây treo.",
+          suggestion: "Dùng `sudo -n <lệnh>` (nếu đã cấu hình NOPASSWD) hoặc chạy lệnh cần quyền root trực tiếp trên terminal của bạn.",
+        };
+      }
+    }
+
+    if (bin === "su" || bin === "passwd") {
+      return {
+        blocked: true,
+        rule: "auth-prompt",
+        reason: `Lệnh '${bin}' yêu cầu nhập mật khẩu tương tác từ TTY.`,
+        suggestion: "Thực hiện thao tác xác thực này trực tiếp trên terminal cá nhân.",
+      };
+    }
+
+    // 5. Bare language REPLs (python, node, bun, irb, php, lua, R)
+    const replBins = new Set(["python", "python3", "node", "irb", "lua", "R"]);
+    if (replBins.has(bin) && args.length === 0 && !hasExplicitStdin && !hasPipeIn) {
+      return {
+        blocked: true,
+        rule: "bare-repl",
+        reason: `Chạy '${bin}' không kèm tham số sẽ mở REPL tương tác và treo chờ input.`,
+        suggestion: `Truyền đường dẫn script hoặc dùng cờ thực thi inline (ví dụ: \`${bin} -c "..."\` hoặc \`node -e "..."\`).`,
+      };
+    }
+    if (bin === "bun" && args.length === 0 && !hasExplicitStdin && !hasPipeIn) {
+      return {
+        blocked: true,
+        rule: "bare-repl",
+        reason: "Chạy `bun` không kèm tham số chỉ in trợ giúp hoặc chờ tác vụ; hãy chỉ rõ lệnh con.",
+        suggestion: "Dùng `bun run <file>`, `bun test` hoặc `bun -e \"...\"`.",
+      };
+    }
+
+    // 6. Git interactive subcommands
+    if (bin === "git" && args.length > 0) {
+      const sub = args.find((a) => !a.startsWith("-")) || "";
+      const subArgs = args.slice(args.indexOf(sub) + 1);
+
+      if (sub === "commit") {
+        const hasMsgOrNoEdit = subArgs.some(
+          (a) =>
+            a === "-m" ||
+            a.startsWith("-m") ||
+            a === "--message" ||
+            a.startsWith("--message=") ||
+            a === "--no-edit" ||
+            a === "-F" ||
+            a.startsWith("--file=") ||
+            a === "-C" ||
+            a === "--reuse-message"
+        );
+        if (!hasMsgOrNoEdit) {
+          return {
+            blocked: true,
+            rule: "git-commit-editor",
+            reason: "Lệnh `git commit` thiếu `-m` hoặc `--no-edit` sẽ mở editor tương tác và bị treo.",
+            suggestion: "Dùng `git commit -m \"<nội dung commit>\"` hoặc `git commit --amend --no-edit`.",
+          };
+        }
+      }
+
+      if (sub === "rebase" && subArgs.some((a) => a === "-i" || a === "--interactive")) {
+        return {
+          blocked: true,
+          rule: "git-interactive",
+          reason: "Lệnh `git rebase -i` yêu cầu editor tương tác.",
+          suggestion: "Dùng `git rebase <branch>` không tương tác hoặc thao tác trực tiếp trên terminal.",
+        };
+      }
+
+      if (sub === "add" && subArgs.some((a) => a === "-p" || a === "--patch" || a === "-i" || a === "--interactive")) {
+        return {
+          blocked: true,
+          rule: "git-interactive",
+          reason: "Lệnh `git add -p/-i` yêu cầu chọn từng hunk tương tác từ bàn phím.",
+          suggestion: "Dùng `git add <file>` cho từng tệp cụ thể thay vì chế độ `-p`.",
+        };
+      }
+    }
+
+    // 7. Interactive package/init prompts
+    if ((bin === "npm" || bin === "yarn" || bin === "pnpm" || bin === "bun") && args[0] === "init") {
+      const hasYes = args.some((a) => a === "-y" || a === "--yes");
+      if (!hasYes) {
+        return {
+          blocked: true,
+          rule: "pkg-init-prompt",
+          reason: `Lệnh \`${bin} init\` thiếu cờ \`-y\` sẽ dừng hỏi từng trường cấu hình.`,
+          suggestion: `Dùng \`${bin} init -y\` để khởi tạo mặc định không tương tác.`,
+        };
+      }
+    }
+
+    if ((bin === "apt" || bin === "apt-get" || bin === "dnf" || bin === "yum") && (args.includes("install") || args.includes("remove") || args.includes("upgrade"))) {
+      const hasYes = args.some((a) => a === "-y" || a === "--yes" || a === "--assumeyes");
+      if (!hasYes) {
+        return {
+          blocked: true,
+          rule: "pkg-manager-prompt",
+          reason: `Lệnh \`${bin}\` thiếu cờ \`-y\` sẽ dừng chờ xác nhận \`[Y/n]\`.`,
+          suggestion: `Thêm \`-y\` (ví dụ: \`sudo -n ${bin} install -y <package>\`).`,
+        };
+      }
+    }
+  }
+
+  return { blocked: false };
+}
+
 interface ActiveProcess {
   id: string;
   command: string;
@@ -127,6 +421,51 @@ interface ActiveProcess {
   startedAt: number;
   proc: any;
   timer: any;
+  killTimer?: any;
+}
+
+interface SessionState {
+  id: string;
+  cwd: string;
+  updatedAt: number;
+  commandCount: number;
+}
+
+const sessions = new Map<string, SessionState>();
+const SESSION_TTL_MS = 12 * 60 * 60 * 1000; // 12 hours
+const SESSION_CWD_MARKER_PREFIX = "__CLS_SESSION_CWD_";
+
+function sanitizeSessionId(raw?: string | null): string {
+  const cleaned = String(raw || "").trim().replace(/[^a-zA-Z0-9._:-]/g, "");
+  return cleaned.slice(0, 128);
+}
+
+function pruneExpiredSessions() {
+  const now = Date.now();
+  for (const [id, session] of sessions.entries()) {
+    if (now - session.updatedAt > SESSION_TTL_MS) {
+      sessions.delete(id);
+    }
+  }
+}
+
+function getSession(sessionId?: string | null): SessionState | null {
+  const id = sanitizeSessionId(sessionId);
+  if (!id) return null;
+  pruneExpiredSessions();
+  return sessions.get(id) || null;
+}
+
+function setSessionCwd(sessionId: string, cwd: string): SessionState {
+  const existing = sessions.get(sessionId);
+  const next: SessionState = {
+    id: sessionId,
+    cwd,
+    updatedAt: Date.now(),
+    commandCount: (existing?.commandCount || 0) + 1,
+  };
+  sessions.set(sessionId, next);
+  return next;
 }
 
 const activeProcesses = new Map<string, ActiveProcess>();
@@ -140,11 +479,160 @@ const recentExecutions: Array<{
   ok: boolean;
 }> = [];
 
+function escapeHtml(str: string): string {
+  return String(str)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
 function recordExecution(entry: (typeof recentExecutions)[0]) {
   recentExecutions.unshift(entry);
   if (recentExecutions.length > 50) {
     recentExecutions.pop();
   }
+}
+
+const CONTEXT_SKIP_DIRS = new Set([
+  ".git",
+  "node_modules",
+  ".next",
+  "dist",
+  "build",
+  ".bun",
+  "archive",
+  ".cls-backups",
+  ".chatgpt-local-shell",
+  "__pycache__",
+  ".venv",
+  "venv",
+  "target",
+]);
+
+function buildDirectoryTree(rootDir: string, maxDepth = 2, maxEntries = 60): string {
+  const lines: string[] = [];
+  let count = 0;
+
+  function walk(dir: string, prefix: string, depth: number) {
+    if (depth > maxDepth || count >= maxEntries) return;
+    let entries: fs.Dirent[];
+    try {
+      entries = fs
+        .readdirSync(dir, { withFileTypes: true })
+        .filter((d) => !CONTEXT_SKIP_DIRS.has(d.name))
+        .sort((a, b) => {
+          if (a.isDirectory() !== b.isDirectory()) return a.isDirectory() ? -1 : 1;
+          return a.name.localeCompare(b.name);
+        });
+    } catch {
+      return;
+    }
+
+    for (let i = 0; i < entries.length; i++) {
+      if (count >= maxEntries) {
+        lines.push(`${prefix}... (truncated)`);
+        return;
+      }
+      const ent = entries[i];
+      const isLast = i === entries.length - 1;
+      const connector = isLast ? "└── " : "├── ";
+      const suffix = ent.isDirectory() ? "/" : "";
+      lines.push(`${prefix}${connector}${ent.name}${suffix}`);
+      count++;
+
+      if (ent.isDirectory() && depth < maxDepth) {
+        const nextPrefix = prefix + (isLast ? "    " : "│   ");
+        walk(path.join(dir, ent.name), nextPrefix, depth + 1);
+      }
+    }
+  }
+
+  walk(rootDir, "", 1);
+  return lines.join("\n");
+}
+
+function getGitSummary(targetDir: string): { isGit: boolean; branch?: string; status?: string } {
+  try {
+    const branchProc = Bun.spawnSync(["git", "rev-parse", "--abbrev-ref", "HEAD"], {
+      cwd: targetDir,
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    if (branchProc.exitCode !== 0) return { isGit: false };
+    const branch = new TextDecoder().decode(branchProc.stdout).trim();
+
+    const statusProc = Bun.spawnSync(["git", "status", "--short"], {
+      cwd: targetDir,
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const rawStatus = new TextDecoder().decode(statusProc.stdout).trim();
+    const statusLines = rawStatus ? rawStatus.split("\n") : [];
+    const status =
+      statusLines.length > 25
+        ? [...statusLines.slice(0, 25), `... (${statusLines.length - 25} more files)`].join("\n")
+        : rawStatus || "(clean working tree)";
+
+    return { isGit: true, branch, status };
+  } catch {
+    return { isGit: false };
+  }
+}
+
+function readProjectGuide(targetDir: string): { fileName: string; content: string } | null {
+  const candidates = ["AGENTS.md", "CLAUDE.md", ".cursorrules", "README.md"];
+  for (const name of candidates) {
+    const fullPath = path.join(targetDir, name);
+    try {
+      if (fs.existsSync(fullPath) && fs.statSync(fullPath).isFile()) {
+        const raw = fs.readFileSync(fullPath, "utf-8").trim();
+        if (!raw) continue;
+        const limit = name === "README.md" ? 1200 : 2500;
+        const clipped = raw.length > limit ? raw.slice(0, limit) + "\n... (truncated)" : raw;
+        return { fileName: name, content: clipped };
+      }
+    } catch {}
+  }
+  return null;
+}
+
+function buildProjectContextBlock(targetDir: string): {
+  cwd: string;
+  tree: string;
+  git: { isGit: boolean; branch?: string; status?: string };
+  guide: { fileName: string; content: string } | null;
+  formatted: string;
+} {
+  const tree = buildDirectoryTree(targetDir, 2, 60);
+  const git = getGitSummary(targetDir);
+  const guide = readProjectGuide(targetDir);
+
+  const sections: string[] = [
+    `--- Ngữ cảnh dự án hiện tại ---`,
+    `Thư mục làm việc (CWD): ${targetDir}`,
+  ];
+
+  if (git.isGit) {
+    sections.push(`Git branch: ${git.branch}\nGit status:\n${git.status}`);
+  }
+
+  if (tree) {
+    sections.push(`Cấu trúc thư mục:\n${tree}`);
+  }
+
+  if (guide) {
+    sections.push(`Tài liệu hướng dẫn (${guide.fileName}):\n${guide.content}`);
+  }
+
+  return {
+    cwd: targetDir,
+    tree,
+    git,
+    guide,
+    formatted: sections.join("\n\n"),
+  };
 }
 
 // Built-in Web Dashboard HTML
@@ -295,7 +783,7 @@ function getDashboardHtml(): string {
         <p style="font-size: 13px; color: var(--text-muted); margin-bottom: 12px;">Allowed Root: <strong style="color:var(--text)">${ALLOWED_ROOT}</strong></p>
         <div class="mono-box">
           <span id="tokenText">••••••••••••••••••••••••</span>
-          <button class="btn btn-secondary" style="padding:4px 8px; font-size:11px;" onclick="toggleToken()">Show</button>
+          <button class="btn btn-secondary" style="padding:4px 8px; font-size:11px;" onclick="toggleToken(this)">Show</button>
           <button class="btn" style="padding:4px 8px; font-size:11px; margin-left:6px;" onclick="copyToken()">Copy Token</button>
         </div>
       </div>
@@ -344,10 +832,10 @@ function getDashboardHtml(): string {
     const REAL_TOKEN = "${AUTH_TOKEN}";
     let tokenVisible = false;
 
-    function toggleToken() {
+    function toggleToken(btn) {
       tokenVisible = !tokenVisible;
       document.getElementById("tokenText").textContent = tokenVisible ? REAL_TOKEN : "••••••••••••••••••••••••";
-      event.target.textContent = tokenVisible ? "Hide" : "Show";
+      if (btn) btn.textContent = tokenVisible ? "Hide" : "Show";
     }
 
     function copyToken() {
@@ -355,20 +843,38 @@ function getDashboardHtml(): string {
       alert("Bearer Token copied to clipboard!");
     }
 
-    function copyPrompt() {
-      const prompt = \`Bạn đang làm việc với một cầu nối shell cục bộ trên máy tính của tôi (giống Codex).
+    async function copyPrompt() {
+      let prompt = \`Bạn đang làm việc với cầu nối Local Shell trên máy tính của tôi, dùng trong ChatGPT hoặc Google Gemini.
 Khi cần kiểm tra file, đọc code, sửa file hoặc chạy lệnh trên máy tôi, hãy xuất ĐÚNG một code block có ngôn ngữ là \\\`shell-exec\\\` chứa lệnh bash cần chạy, ví dụ:
 
 \\\\\`\\\\\`\\\\\`shell-exec
 ls -la
 \\\\\`\\\\\`\\\\\`
 
+Công cụ thao tác file có sẵn (ưu tiên dùng thay vì sed/awk/bun -e):
+- \\\`cls-file read <path> [start] [end]\\\` : đọc file kèm số dòng (mặc định tối đa 250 dòng/lần)
+- \\\`cls-file search <pattern> [path]\\\` : tìm chuỗi/regex trong thư mục
+- \\\`cls-file patch <path> <<'EOF'\\\` : sửa chính xác theo khối \\\`<<<<<<< SEARCH ... ======= ... >>>>>>> REPLACE\\\`
+- \\\`cls-file replace-lines <path> <start> <end> <<'EOF'\\\` : thay thế khoảng dòng
+- \\\`cls-file write <path> <<'EOF'\\\` : tạo mới hoặc ghi đè file an toàn
+- \\\`cls-file undo <path>\\\` / \\\`cls-file history <path>\\\` : hoàn tác thay đổi gần nhất hoặc xem lịch sử backup
+
 Quy tắc:
 - Chỉ xuất lệnh \\\`shell-exec\\\` khi cần thao tác trên máy thật, KHÔNG dùng sandbox nội bộ của bạn.
+- Thư mục làm việc (\\\`cwd\\\`) được giữ xuyên suốt phiên chat: nếu đã \\\`cd <project>\\\`, các lượt sau không cần \\\`cd\\\` lại.
 - Chờ tôi (hoặc extension) gửi lại kết quả \\\`[Local Shell Result]\\\` rồi mới tiếp tục bước tiếp theo.
 - Ưu tiên lệnh ngắn gọn, an toàn, không in output quá dài.\`;
-      navigator.clipboard.writeText(prompt);
-      alert("System prompt copied to clipboard!");
+      try {
+        const res = await fetch("/context", {
+          headers: { Authorization: "Bearer " + REAL_TOKEN },
+        });
+        const data = await res.json();
+        if (res.ok && data && data.ok && data.formatted) {
+          prompt += "\\n\\n" + data.formatted;
+        }
+      } catch {}
+      await navigator.clipboard.writeText(prompt);
+      alert("System prompt + project context copied to clipboard!");
     }
 
     async function runTestCmd() {
@@ -397,6 +903,10 @@ Quy tắc:
       } catch (err) {
         pre.textContent = "Error executing command: " + err.message;
       }
+    }
+
+    function escHtml(s) {
+      return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
     }
 
     async function loadHistory() {
@@ -494,9 +1004,55 @@ Bun.serve({
           arch: os.arch(),
           subdirs,
           activeTasks: activeProcesses.size,
+          activeSessions: sessions.size,
         },
         { headers }
       );
+    }
+
+    // Project context snapshot for System Prompt injection
+    if (req.method === "GET" && url.pathname === "/context") {
+      const sessionId = sanitizeSessionId(
+        url.searchParams.get("sessionId") || req.headers.get("x-session-id")
+      );
+      const session = sessionId ? getSession(sessionId) : null;
+      const requestedCwd = url.searchParams.get("cwd")?.trim() || session?.cwd;
+      let targetDir: string;
+      try {
+        targetDir = resolveSafeCwd(requestedCwd);
+      } catch (err: any) {
+        return Response.json({ ok: false, error: err.message }, { status: 403, headers });
+      }
+      const ctx = buildProjectContextBlock(targetDir);
+      return Response.json({ ok: true, ...ctx }, { headers });
+    }
+
+    // Session state inspection & reset
+    if (url.pathname === "/session") {
+      const sessionId = sanitizeSessionId(
+        url.searchParams.get("sessionId") || req.headers.get("x-session-id")
+      );
+      if (!sessionId) {
+        return Response.json({ ok: false, error: "Missing sessionId" }, { status: 400, headers });
+      }
+      if (req.method === "GET") {
+        const session = getSession(sessionId);
+        return Response.json(
+          {
+            ok: true,
+            sessionId,
+            exists: Boolean(session),
+            cwd: session?.cwd || ALLOWED_ROOT,
+            commandCount: session?.commandCount || 0,
+            updatedAt: session?.updatedAt || null,
+          },
+          { headers }
+        );
+      }
+      if (req.method === "DELETE") {
+        const deleted = sessions.delete(sessionId);
+        return Response.json({ ok: true, sessionId, deleted }, { headers });
+      }
     }
 
     // Execution history
@@ -524,10 +1080,22 @@ Bun.serve({
       const active = activeProcesses.get(executionId)!;
       try {
         clearTimeout(active.timer);
-        active.proc.kill("SIGTERM");
-        setTimeout(() => {
+        try {
+          if (active.proc.pid && process.platform !== "win32") {
+            process.kill(-active.proc.pid, "SIGTERM");
+          } else {
+            active.proc.kill("SIGTERM");
+          }
+        } catch {
+          active.proc.kill("SIGTERM");
+        }
+        active.killTimer = setTimeout(() => {
           try {
-            active.proc.kill("SIGKILL");
+            if (active.proc.pid && process.platform !== "win32") {
+              process.kill(-active.proc.pid, "SIGKILL");
+            } else {
+              active.proc.kill("SIGKILL");
+            }
           } catch {}
         }, 1500);
       } catch (err: any) {
@@ -543,9 +1111,12 @@ Bun.serve({
       let body: {
         command?: string;
         cwd?: string;
+        initialCwd?: string;
         timeoutMs?: number;
         force?: boolean;
         executionId?: string;
+        sessionId?: string;
+        resetSession?: boolean;
       };
       try {
         body = await req.json();
@@ -570,9 +1141,37 @@ Bun.serve({
         );
       }
 
+      // Interactive TTY Guard check (prevents commands from hanging on stdin prompts)
+      if (!body.force) {
+        const ttyCheck = checkInteractiveCommand(command);
+        if (ttyCheck.blocked) {
+          return Response.json(
+            {
+              ok: false,
+              error: `[Interactive TTY Guard] ${ttyCheck.reason}${ttyCheck.suggestion ? `\nGợi ý: ${ttyCheck.suggestion}` : ""}`,
+              isInteractiveBlocked: true,
+              guardRule: ttyCheck.rule,
+              suggestion: ttyCheck.suggestion,
+            },
+            { status: 422, headers }
+          );
+        }
+      }
+
+      const sessionId = sanitizeSessionId(
+        body.sessionId || req.headers.get("x-session-id")
+      );
+      if (sessionId && body.resetSession) {
+        sessions.delete(sessionId);
+      }
+      const existingSession = sessionId ? getSession(sessionId) : null;
+
       let safeCwd: string;
       try {
-        safeCwd = resolveSafeCwd(body.cwd);
+        const requestedOrSessionCwd = body.cwd?.trim()
+          ? body.cwd.trim()
+          : existingSession?.cwd || body.initialCwd?.trim();
+        safeCwd = resolveSafeCwd(requestedOrSessionCwd);
       } catch (err: any) {
         return Response.json({ ok: false, error: err?.message || "Invalid cwd" }, { status: 400, headers });
       }
@@ -585,14 +1184,40 @@ Bun.serve({
       const executionId = body.executionId || crypto.randomUUID();
       const started = Date.now();
 
-      // Determine shell binary
-      const shellBin = process.env.SHELL || "bash";
-      const proc = Bun.spawn([shellBin, "-lc", command], {
+      // Determine shell binary (cross-platform: Linux, macOS, Windows Git Bash)
+      const shellBin = resolveShellBinary();
+      const scriptsDir = path.join(import.meta.dir, "scripts");
+      const clsFileScript = path.join(scriptsDir, "cls-file").replace(/\\/g, "/");
+      const bunBin = (process.execPath || "bun").replace(/\\/g, "/");
+      const currentPath = process.env.PATH || "";
+      const nextPath = currentPath.includes(scriptsDir)
+        ? currentPath
+        : `${scriptsDir}${path.delimiter}${currentPath}`;
+
+      // Auto-inject cls-file shell function so it works zero-setup on Linux, macOS & Windows
+      const clsFileFn = `cls-file() { "${bunBin}" "${clsFileScript}" "$@"; }; export -f cls-file 2>/dev/null || true`;
+      const commandWithHelpers = `${clsFileFn}\n${command}`;
+
+      const cwdMarker = `${SESSION_CWD_MARKER_PREFIX}${executionId.replace(/[^a-zA-Z0-9]/g, "")}`;
+      const pwdExpr = process.platform === "win32" ? "$(pwd -W 2>/dev/null || pwd)" : "$PWD";
+      const wrappedCommand = sessionId
+        ? `${commandWithHelpers}\n__cls_ec=$?\nprintf '\\n${cwdMarker}:%s\\n' "${pwdExpr}"\nexit $__cls_ec`
+        : commandWithHelpers;
+
+      const proc = Bun.spawn([shellBin, "-lc", wrappedCommand], {
         cwd: safeCwd,
+        detached: process.platform !== "win32",
+        stdin: "ignore",
         stdout: "pipe",
         stderr: "pipe",
         env: {
           ...process.env,
+          PATH: nextPath,
+          ALLOWED_ROOT,
+          CLS_SESSION_ID: sessionId || "",
+          CI: "true",
+          DEBIAN_FRONTEND: "noninteractive",
+          GIT_TERMINAL_PROMPT: "0",
           PAGER: "cat",
           GIT_PAGER: "cat",
         },
@@ -602,8 +1227,14 @@ Bun.serve({
       const timer = setTimeout(() => {
         timedOut = true;
         try {
-          proc.kill("SIGKILL");
-        } catch {}
+          if (proc.pid && process.platform !== "win32") {
+            process.kill(-proc.pid, "SIGKILL");
+          } else {
+            proc.kill("SIGKILL");
+          }
+        } catch {
+          try { proc.kill("SIGKILL"); } catch {}
+        }
       }, timeoutMs);
 
       activeProcesses.set(executionId, {
@@ -616,14 +1247,36 @@ Bun.serve({
       });
 
       try {
-        const [stdoutRaw, stderrRaw, exitCode] = await Promise.all([
+        const [stdoutRawWithMarker, stderrRaw, exitCode] = await Promise.all([
           new Response(proc.stdout).text(),
           new Response(proc.stderr).text(),
           proc.exited,
         ]);
 
         clearTimeout(timer);
+        const entry = activeProcesses.get(executionId);
+        if (entry?.killTimer) clearTimeout(entry.killTimer);
         activeProcesses.delete(executionId);
+
+        let stdoutRaw = stdoutRawWithMarker;
+        let finalCwd = safeCwd;
+
+        if (sessionId) {
+          const markerNeedle = `\n${cwdMarker}:`;
+          const markerIdx = stdoutRawWithMarker.lastIndexOf(markerNeedle);
+          if (markerIdx !== -1) {
+            stdoutRaw = stdoutRawWithMarker.slice(0, markerIdx);
+            const rawReportedCwd = stdoutRawWithMarker
+              .slice(markerIdx + markerNeedle.length)
+              .trim();
+            try {
+              finalCwd = resolveSafeCwd(rawReportedCwd);
+            } catch {
+              finalCwd = safeCwd;
+            }
+          }
+          setSessionCwd(sessionId, finalCwd);
+        }
 
         const durationMs = Date.now() - started;
         const ok = !timedOut && exitCode === 0;
@@ -631,7 +1284,7 @@ Bun.serve({
         recordExecution({
           id: executionId,
           command: command.length > 80 ? command.slice(0, 77) + "..." : command,
-          cwd: safeCwd,
+          cwd: finalCwd,
           exitCode: timedOut ? -1 : exitCode,
           durationMs,
           timestamp: new Date().toLocaleTimeString(),
@@ -642,9 +1295,10 @@ Bun.serve({
           {
             ok,
             executionId,
+            sessionId: sessionId || undefined,
             exitCode: timedOut ? -1 : exitCode,
             timedOut,
-            cwd: safeCwd,
+            cwd: finalCwd,
             durationMs,
             stdout: truncateOutput(stdoutRaw),
             stderr: truncateOutput(stderrRaw),
@@ -658,6 +1312,8 @@ Bun.serve({
         );
       } catch (err: any) {
         clearTimeout(timer);
+        const entry = activeProcesses.get(executionId);
+        if (entry?.killTimer) clearTimeout(entry.killTimer);
         activeProcesses.delete(executionId);
         return Response.json(
           {

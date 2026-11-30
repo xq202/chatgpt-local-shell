@@ -3,18 +3,30 @@ const DEFAULT_CONFIG = {
   token: "",
   cwd: "",
   autoRun: false,
+  autoRunReadOnly: true,
   autoSend: true,
+  stopOnError: false,
+  maxAutoRuns: 10,
 };
 
-const SYSTEM_PROMPT = `Bạn đang làm việc với một cầu nối shell cục bộ trên máy tính của tôi (giống Codex).
+const SYSTEM_PROMPT = `Bạn đang làm việc với cầu nối Local Shell trên máy tính của tôi, dùng trong ChatGPT hoặc Google Gemini.
 Khi cần kiểm tra file, đọc code, sửa file hoặc chạy lệnh trên máy tôi, hãy xuất ĐÚNG một code block có ngôn ngữ là \`shell-exec\` chứa lệnh bash cần chạy, ví dụ:
 
 \`\`\`shell-exec
 ls -la
 \`\`\`
 
+Công cụ thao tác file có sẵn (ưu tiên dùng thay vì sed/awk/bun -e):
+- \`cls-file read <path> [start] [end]\` : đọc file kèm số dòng (mặc định tối đa 250 dòng/lần)
+- \`cls-file search <pattern> [path]\` : tìm chuỗi/regex trong thư mục
+- \`cls-file patch <path> <<'EOF'\` : sửa chính xác theo khối \`<<<<<<< SEARCH ... ======= ... >>>>>>> REPLACE\`
+- \`cls-file replace-lines <path> <start> <end> <<'EOF'\` : thay thế khoảng dòng
+- \`cls-file write <path> <<'EOF'\` : tạo mới hoặc ghi đè file an toàn
+- \`cls-file undo <path>\` / \`cls-file history <path>\` : hoàn tác thay đổi gần nhất hoặc xem lịch sử backup
+
 Quy tắc:
 - Chỉ xuất lệnh \`shell-exec\` khi cần thao tác trên máy thật, KHÔNG dùng sandbox nội bộ của bạn.
+- Thư mục làm việc (\`cwd\`) được giữ xuyên suốt phiên chat: nếu đã \`cd <project>\`, các lượt sau không cần \`cd\` lại.
 - Chờ tôi (hoặc extension) gửi lại kết quả \`[Local Shell Result]\` rồi mới tiếp tục bước tiếp theo.
 - Ưu tiên lệnh ngắn gọn, an toàn, không in output quá dài.`;
 
@@ -56,15 +68,21 @@ document.addEventListener("DOMContentLoaded", async () => {
   const serverUrlInput = document.getElementById("serverUrl");
   const tokenInput = document.getElementById("token");
   const cwdInput = document.getElementById("cwd");
+  const autoRunReadOnlyInput = document.getElementById("autoRunReadOnly");
   const autoRunInput = document.getElementById("autoRun");
   const autoSendInput = document.getElementById("autoSend");
+  const stopOnErrorInput = document.getElementById("stopOnError");
+  const maxAutoRunsInput = document.getElementById("maxAutoRuns");
   const dashboardLink = document.getElementById("dashboardLink");
 
   serverUrlInput.value = cfg.serverUrl || DEFAULT_CONFIG.serverUrl;
   tokenInput.value = cfg.token || "";
   cwdInput.value = cfg.cwd || "";
+  autoRunReadOnlyInput.checked = cfg.autoRunReadOnly !== false;
   autoRunInput.checked = Boolean(cfg.autoRun);
   autoSendInput.checked = Boolean(cfg.autoSend);
+  stopOnErrorInput.checked = Boolean(cfg.stopOnError);
+  maxAutoRunsInput.value = Number(cfg.maxAutoRuns) || 10;
 
   const updateDashboardLink = () => {
     const url = (serverUrlInput.value.trim() || DEFAULT_CONFIG.serverUrl).replace(/\/$/, "");
@@ -118,8 +136,11 @@ document.addEventListener("DOMContentLoaded", async () => {
       serverUrl: serverUrlInput.value.trim() || DEFAULT_CONFIG.serverUrl,
       token: tokenInput.value.trim(),
       cwd: cwdInput.value.trim(),
+      autoRunReadOnly: autoRunReadOnlyInput.checked,
       autoRun: autoRunInput.checked,
       autoSend: autoSendInput.checked,
+      stopOnError: stopOnErrorInput.checked,
+      maxAutoRuns: Math.min(Math.max(Number(maxAutoRunsInput.value) || 10, 1), 50),
     };
 
     await chrome.storage.local.set(next);
@@ -127,10 +148,35 @@ document.addEventListener("DOMContentLoaded", async () => {
     showStatus("Đã lưu cấu hình thành công!");
   });
 
-  // Copy prompt
+  // Copy prompt with auto project context
   document.getElementById("copyPromptBtn").addEventListener("click", async () => {
-    await navigator.clipboard.writeText(SYSTEM_PROMPT);
-    showStatus("Đã copy System Prompt vào clipboard!");
+    let fullPrompt = SYSTEM_PROMPT;
+    let withContext = false;
+    const baseUrl = (serverUrlInput.value.trim() || DEFAULT_CONFIG.serverUrl).replace(/\/$/, "");
+    const token = tokenInput.value.trim();
+    const cwd = cwdInput.value.trim();
+
+    if (token) {
+      try {
+        const params = new URLSearchParams();
+        if (cwd) params.set("cwd", cwd);
+        const res = await fetch(`${baseUrl}/context?${params.toString()}`, {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        const data = await res.json();
+        if (res.ok && data?.ok && data?.formatted) {
+          fullPrompt = `${SYSTEM_PROMPT}\n\n${data.formatted}`;
+          withContext = true;
+        }
+      } catch {}
+    }
+
+    await navigator.clipboard.writeText(fullPrompt);
+    showStatus(
+      withContext
+        ? "Đã copy System Prompt + Ngữ cảnh dự án!"
+        : "Đã copy System Prompt (không kèm ngữ cảnh dự án)."
+    );
   });
 
   // Open Dashboard

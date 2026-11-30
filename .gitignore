@@ -10,9 +10,11 @@ bun.lockb
 
 # Archive & temporary
 archive/
+.cls-backups/
 *.log
 *.bak
 
 # OS files
 .DS_Store
 Thumbs.db
+tsconfig.tsbuildinfo

@@ -1,21 +1,38 @@
 (() => {
+  const PLATFORM = location.hostname === "gemini.google.com" ? "gemini" : "chatgpt";
+  const PLATFORM_LABEL = PLATFORM === "gemini" ? "Gemini" : "ChatGPT";
+
   const DEFAULT_CONFIG = {
     serverUrl: "http://127.0.0.1:19888",
     token: "",
     cwd: "",
     autoRun: false,
+    autoRunReadOnly: true,
     autoSend: true,
+    stopOnError: false,
+    maxAutoRuns: 10,
+    pillPosition: null,
   };
 
-  const SYSTEM_PROMPT = `Bạn đang làm việc với một cầu nối shell cục bộ trên máy tính của tôi (giống Codex).
+  const SYSTEM_PROMPT = `Bạn đang làm việc với cầu nối Local Shell trên máy tính của tôi, dùng trong ChatGPT hoặc Google Gemini.
 Khi cần kiểm tra file, đọc code, sửa file hoặc chạy lệnh trên máy tôi, hãy xuất ĐÚNG một code block có ngôn ngữ là \`shell-exec\` chứa lệnh bash cần chạy, ví dụ:
 
 \`\`\`shell-exec
 ls -la
 \`\`\`
 
+Công cụ thao tác file có sẵn (ưu tiên dùng thay vì sed/awk/bun -e):
+- \`cls-file read <path> [start] [end]\` : đọc file kèm số dòng (mặc định tối đa 250 dòng/lần)
+- \`cls-file search <pattern> [path]\` : tìm chuỗi/regex trong thư mục
+- \`cls-file patch <path> <<'EOF'\` : sửa chính xác theo khối \`<<<<<<< SEARCH ... ======= ... >>>>>>> REPLACE\`
+- \`cls-file replace-lines <path> <start> <end> <<'EOF'\` : thay thế khoảng dòng
+- \`cls-file write <path> <<'EOF'\` : tạo mới hoặc ghi đè file an toàn
+- \`cls-file undo <path>\` / \`cls-file history <path>\` : hoàn tác thay đổi gần nhất hoặc xem lịch sử backup
+
 Quy tắc:
 - Chỉ xuất lệnh \`shell-exec\` khi cần thao tác trên máy thật, KHÔNG dùng sandbox nội bộ của bạn.
+- Nếu chỉ hướng dẫn/ví dụ cho tôi tự chạy hoặc đọc tham khảo, dùng \`\`\`bash (KHÔNG dùng \`shell-exec\` và KHÔNG thêm dòng \`# shell-exec\`) để extension bỏ qua không tự chạy.
+- Thư mục làm việc (\`cwd\`) được giữ xuyên suốt phiên chat: nếu đã \`cd <project>\`, các lượt sau không cần \`cd\` lại.
 - Chờ tôi (hoặc extension) gửi lại kết quả \`[Local Shell Result]\` rồi mới tiếp tục bước tiếp theo.
 - Ưu tiên lệnh ngắn gọn, an toàn, không in output quá dài.`;
 
@@ -33,11 +50,302 @@ Quy tắc:
   let isOnline = false;
   let pillDot = null;
   let autoRunBtn = null;
+  let stopAllBtn = null;
   let autoStatusEl = null;
+  let consecutiveAutoRuns = 0;
   let lastAutoStatus = "";
+  let pendingSessionReset = false;
+
+  function getSessionId() {
+    const path = location.pathname || "";
+    if (PLATFORM === "chatgpt") {
+      const m = path.match(/\/c\/([a-zA-Z0-9-]+)/);
+      if (m) return `chatgpt:${m[1]}`;
+    } else if (PLATFORM === "gemini") {
+      const m = path.match(/\/app\/([a-zA-Z0-9_-]+)/);
+      if (m) return `gemini:${m[1]}`;
+    }
+    try {
+      let fallback = sessionStorage.getItem("cls_tab_session_id");
+      if (!fallback) {
+        fallback = `${PLATFORM}:tab-${crypto.randomUUID()}`;
+        sessionStorage.setItem("cls_tab_session_id", fallback);
+      }
+      return fallback;
+    } catch {
+      return `${PLATFORM}:default`;
+    }
+  }
+
+  function splitShellSegments(command) {
+    const segments = [];
+    let current = "";
+    let quote = null;
+    for (let i = 0; i < command.length; i++) {
+      const ch = command[i];
+      const next = command[i + 1];
+      if (quote) {
+        if (ch === "\\" && quote === '"' && i + 1 < command.length) {
+          current += ch + next;
+          i++;
+          continue;
+        }
+        if (ch === quote) quote = null;
+        current += ch;
+        continue;
+      }
+      if (ch === "'" || ch === '"') {
+        quote = ch;
+        current += ch;
+        continue;
+      }
+      if (ch === "\\" && i + 1 < command.length) {
+        current += ch + next;
+        i++;
+        continue;
+      }
+      // Reject command substitution, subshells, redirections, backgrounding
+      if (
+        ch === "`" ||
+        ch === ">" ||
+        ch === "<" ||
+        ch === "(" ||
+        ch === ")" ||
+        (ch === "$" && next === "(")
+      ) {
+        return null;
+      }
+      if (ch === ";" || ch === "\n" || ch === "|") {
+        if (ch === "|" && next === "|") i++;
+        segments.push(current.trim());
+        current = "";
+        continue;
+      }
+      if (ch === "&") {
+        if (next === "&") {
+          i++;
+          segments.push(current.trim());
+          current = "";
+          continue;
+        }
+        return null; // single & background operator
+      }
+      current += ch;
+    }
+    if (quote) return null; // unclosed quote
+    segments.push(current.trim());
+    return segments.filter(Boolean);
+  }
+
+  function tokenizeSegment(seg) {
+    const tokens = [];
+    let cur = "";
+    let quote = null;
+    for (let i = 0; i < seg.length; i++) {
+      const ch = seg[i];
+      if (quote) {
+        if (ch === quote) quote = null;
+        else cur += ch;
+        continue;
+      }
+      if (ch === "'" || ch === '"') {
+        quote = ch;
+        continue;
+      }
+      if (/\s/.test(ch)) {
+        if (cur) {
+          tokens.push(cur);
+          cur = "";
+        }
+        continue;
+      }
+      cur += ch;
+    }
+    if (cur) tokens.push(cur);
+    return tokens;
+  }
+
+  const SIMPLE_READONLY_CMDS = new Set([
+    "ls",
+    "ll",
+    "la",
+    "dir",
+    "pwd",
+    "cd",
+    "cat",
+    "head",
+    "tail",
+    "less",
+    "more",
+    "wc",
+    "stat",
+    "file",
+    "which",
+    "whereis",
+    "type",
+    "uname",
+    "whoami",
+    "id",
+    "hostname",
+    "date",
+    "uptime",
+    "df",
+    "du",
+    "free",
+    "ps",
+    "pgrep",
+    "lsof",
+    "ss",
+    "netstat",
+    "env",
+    "printenv",
+    "echo",
+    "printf",
+    "grep",
+    "egrep",
+    "fgrep",
+    "rg",
+    "ag",
+    "ack",
+    "tree",
+    "realpath",
+    "readlink",
+    "basename",
+    "dirname",
+    "diff",
+    "cmp",
+    "md5sum",
+    "sha256sum",
+    "jq",
+    "yq",
+  ]);
+
+  const GIT_READONLY_SUBCMDS = new Set([
+    "status",
+    "diff",
+    "log",
+    "show",
+    "rev-parse",
+    "ls-files",
+    "ls-tree",
+    "blame",
+    "shortlog",
+    "describe",
+    "reflog",
+    "grep",
+  ]);
+
+  function isSingleSegmentReadOnly(seg) {
+    const cleaned = seg.replace(/^\s*#.*$/, "").trim();
+    if (!cleaned) return true;
+    const tokens = tokenizeSegment(cleaned);
+    if (!tokens.length) return false;
+
+    // Strip leading VAR=val env assignments
+    let idx = 0;
+    while (idx < tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[idx])) {
+      idx++;
+    }
+    if (idx >= tokens.length) return false;
+
+    const cmd = tokens[idx];
+    const args = tokens.slice(idx + 1);
+
+    if (cmd === "cls-file") {
+      const sub = args[0];
+      return sub === "read" || sub === "search" || sub === "history";
+    }
+
+    if (cmd === "find") {
+      const forbiddenFindFlags = new Set([
+        "-delete",
+        "-exec",
+        "-execdir",
+        "-ok",
+        "-okdir",
+        "-fprint",
+        "-fprint0",
+        "-fprintf",
+        "-fls",
+      ]);
+      return !args.some((a) => forbiddenFindFlags.has(a));
+    }
+
+    if (cmd === "sed") {
+      const hasInPlace = args.some((a) => a === "-i" || a.startsWith("-i") || a === "--in-place");
+      return !hasInPlace;
+    }
+
+    if (cmd === "git") {
+      // Skip global git flags like -C <dir> or --no-pager
+      let gIdx = 0;
+      while (gIdx < args.length && args[gIdx].startsWith("-")) {
+        if (args[gIdx] === "-C" || args[gIdx] === "-c" || args[gIdx] === "--git-dir" || args[gIdx] === "--work-tree") {
+          gIdx += 2;
+        } else {
+          gIdx += 1;
+        }
+      }
+      const sub = args[gIdx];
+      if (!sub) return true;
+      if (GIT_READONLY_SUBCMDS.has(sub)) return true;
+      if (sub === "branch") {
+        const writeFlags = new Set(["-d", "-D", "--delete", "-m", "-M", "--move", "-c", "-C", "--copy", "-f", "--force"]);
+        return !args.slice(gIdx + 1).some((a) => writeFlags.has(a));
+      }
+      if (sub === "tag") {
+        const writeFlags = new Set(["-d", "--delete", "-f", "--force", "-a", "-s", "-m"]);
+        return !args.slice(gIdx + 1).some((a) => writeFlags.has(a));
+      }
+      if (sub === "remote") {
+        const rest = args.slice(gIdx + 1);
+        return rest.length === 0 || (rest.length === 1 && (rest[0] === "-v" || rest[0] === "--verbose" || rest[0] === "show"));
+      }
+      return false;
+    }
+
+    return SIMPLE_READONLY_CMDS.has(cmd);
+  }
+
+  function isReadOnlyCommand(command) {
+    const raw = String(command || "").trim();
+    if (!raw) return false;
+    // Block heredocs
+    if (raw.includes("<<")) return false;
+    const segments = splitShellSegments(raw);
+    if (!segments || segments.length === 0) return false;
+    return segments.every((seg) => isSingleSegmentReadOnly(seg));
+  }
+
+  function isAutoModeActive() {
+    return Boolean(config.autoRun || config.autoRunReadOnly);
+  }
 
   // Track active execution controllers for cancellation
   const activeAborts = new Map();
+
+  function updateStopAllButton() {
+    if (!stopAllBtn) return;
+    const count = activeAborts.size;
+    if (count > 0) {
+      stopAllBtn.style.display = "inline-block";
+      stopAllBtn.textContent = count > 1 ? `Stop (${count})` : "Stop";
+    } else {
+      stopAllBtn.style.display = "none";
+    }
+  }
+
+  async function cancelAllActiveExecutions() {
+    const baseUrl = (config.serverUrl || DEFAULT_CONFIG.serverUrl).replace(/\/$/, "");
+    const entries = [...activeAborts.entries()];
+    for (const [execId, ctrl] of entries) {
+      try {
+        ctrl.abort();
+      } catch {}
+      cancelExecution(execId, baseUrl, config.token);
+    }
+    updateStopAllButton();
+  }
 
   // Auto-run tracking
   const knownAssistantMessages = new WeakSet();
@@ -56,49 +364,108 @@ Quy tắc:
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area !== "local") return;
 
-    const wasAutoRunEnabled = Boolean(config.autoRun);
+    const wasAnyAutoEnabled = isAutoModeActive();
     for (const [key, value] of Object.entries(changes)) {
       config[key] = value.newValue;
     }
 
-    if (!wasAutoRunEnabled && config.autoRun) {
+    if (changes.cwd && changes.cwd.oldValue !== changes.cwd.newValue) {
+      pendingSessionReset = true;
+    }
+
+    const isAnyAutoEnabled = isAutoModeActive();
+    if (!wasAnyAutoEnabled && isAnyAutoEnabled) {
+      consecutiveAutoRuns = 0;
       clearTimeout(autoRunTimer);
       autoRunTimer = null;
       rememberExistingAssistantMessages({ includeStreamingLatest: true });
-    } else if (wasAutoRunEnabled && !config.autoRun) {
+    } else if (wasAnyAutoEnabled && !isAnyAutoEnabled) {
       clearTimeout(autoRunTimer);
       autoRunTimer = null;
       pendingAutoMessages.clear();
     }
 
     updatePillUI();
-    if (config.autoRun && changes.token) scanAndMaybeAutoRun(false);
+    if (isAnyAutoEnabled && changes.token) scanAndMaybeAutoRun(false);
   });
 
-  function isChatGPTStreaming() {
-    const selectors = [
-      'button[data-testid="stop-button"]',
-      'button[data-testid="stop-generating-button"]',
-      'button[aria-label="Stop generating" i]',
-      'button[aria-label="Stop streaming" i]',
-    ];
+  function isPlatformStreaming() {
+    const selectors = PLATFORM === "gemini"
+      ? [
+          'button[aria-label*="Stop" i]',
+          'button[aria-label*="Dừng" i]',
+          'button[aria-label*="Ngừng" i]',
+          'button[data-test-id*="stop" i]',
+          "button.stop-button",
+          ".send-button.stop",
+        ]
+      : [
+          'button[data-testid="stop-button"]',
+          'button[data-testid="stop-generating-button"]',
+          'button[aria-label="Stop generating" i]',
+          'button[aria-label="Stop streaming" i]',
+        ];
 
-    return selectors.some((selector) =>
-      [...document.querySelectorAll(selector)].some((button) => {
-        const rect = button.getBoundingClientRect();
-        const style = getComputedStyle(button);
-        return (
-          rect.width > 0 &&
-          rect.height > 0 &&
-          style.visibility !== "hidden" &&
-          style.display !== "none"
-        );
-      })
-    );
+    const isVisible = (element) => {
+      const rect = element.getBoundingClientRect();
+      const style = getComputedStyle(element);
+      return rect.width > 0 && rect.height > 0 &&
+        style.visibility !== "hidden" && style.display !== "none";
+    };
+
+    if (selectors.some((selector) =>
+      [...document.querySelectorAll(selector)].some(isVisible)
+    )) return true;
+
+    if (PLATFORM === "gemini") {
+      const responses = [...document.querySelectorAll("model-response")];
+      const latest = responses[responses.length - 1];
+      if (latest) {
+        if (latest.getAttribute("aria-busy") === "true" && isVisible(latest)) {
+          return true;
+        }
+        const busyChild = latest.querySelector('[aria-busy="true"], .loading, mat-progress-spinner');
+        if (busyChild && isVisible(busyChild)) {
+          return true;
+        }
+      }
+    }
+
+    return false;
   }
 
   function getCodeElement(preEl) {
     return preEl.querySelector("code, .cm-content") || preEl;
+  }
+
+  const GEMINI_GENERIC_HEADERS = new Set([
+    "đoạn mã",
+    "code snippet",
+    "code",
+    "shell-exec",
+  ]);
+
+  const MANUAL_SHELL_MARKER_RE = /^#\s*(no-exec|manual|guide|example|ignore)\b/i;
+
+  function isManualInstructionBlock(text) {
+    const trimmed = String(text || "").trim();
+    if (!trimmed) return false;
+    const firstLine = trimmed.split("\n", 1)[0].trim();
+    return MANUAL_SHELL_MARKER_RE.test(firstLine);
+  }
+
+  function looksLikeShellCommand(text) {
+    const trimmed = String(text || "").trim();
+    if (!trimmed) return false;
+    if (isManualInstructionBlock(trimmed)) return false;
+    if (/^#\s*shell-exec\b/i.test(trimmed)) return true;
+
+    // Exclude obvious non-shell data/code formats
+    if (/^(\{|\[|<[!a-zA-Z?]|import\s+|from\s+\S+\s+import\s+|def\s+\w+\s*\(|class\s+\w+|function\s+\w+|const\s+\w+\s*=|let\s+\w+\s*=|var\s+\w+\s*=|package\s+\w+)/.test(trimmed)) {
+      return false;
+    }
+
+    return true;
   }
 
   function detectLang(preEl, codeEl) {
@@ -109,15 +476,27 @@ Quy tắc:
     )
       return "";
 
-    const cls = typeof codeEl?.className === "string" ? codeEl.className : "";
+    const cls = `${typeof codeEl?.className === "string" ? codeEl.className : ""} ${typeof preEl?.className === "string" ? preEl.className : ""}`;
     const match = cls.match(/language-([a-z0-9_-]+)/i);
     if (match) return match[1].toLowerCase();
 
-    const roots = [preEl.parentElement, preEl.parentElement?.parentElement].filter(Boolean);
-    for (const root of roots) {
+    const geminiCodeBlock = PLATFORM === "gemini"
+      ? preEl.closest("code-block, .code-block")
+      : null;
+
+    const roots = [
+      geminiCodeBlock,
+      preEl.parentElement,
+      preEl.parentElement?.parentElement,
+      preEl.parentElement?.parentElement?.parentElement,
+    ].filter(Boolean);
+
+    let sawGenericGeminiHeader = false;
+
+    for (const root of new Set(roots)) {
       if (root.querySelectorAll("pre").length > 1) continue;
 
-      for (const el of root.querySelectorAll("span, div")) {
+      for (const el of root.querySelectorAll("span, div, button")) {
         if (el.closest(".cls-output, .cls-bar, #cls-floating-pill, .cls-output-wrapper"))
           continue;
         if (
@@ -129,18 +508,55 @@ Quy tắc:
 
         const label = (el.textContent || "").trim().toLowerCase();
         if (SUPPORTED_LANGS.has(label)) return label;
+        if (PLATFORM === "gemini" && GEMINI_GENERIC_HEADERS.has(label)) {
+          sawGenericGeminiHeader = true;
+        }
       }
     }
+
+    if (PLATFORM === "gemini" && sawGenericGeminiHeader) {
+      const codeText = codeEl?.textContent || "";
+      if (looksLikeShellCommand(codeText)) {
+        return "shell-exec";
+      }
+      return "bash";
+    }
+
     return "";
   }
 
   async function insertTextAndSend(text) {
-    const editor =
-      document.querySelector("#prompt-textarea") ||
-      document.querySelector('div[contenteditable="true"][role="textbox"]');
+    const isVisible = (element) => {
+      const rect = element.getBoundingClientRect();
+      const style = getComputedStyle(element);
+      return rect.width > 0 && rect.height > 0 &&
+        style.visibility !== "hidden" && style.display !== "none";
+    };
+
+    const editorSelector = PLATFORM === "gemini"
+      ? [
+          "div.ql-editor[contenteditable='true']",
+          "rich-textarea [contenteditable='true']",
+          '[aria-label="Enter a prompt here"]',
+          '[aria-label*="Nhập câu lệnh" i]',
+          '[aria-label*="Hỏi Gemini" i]',
+          '[contenteditable="true"][role="textbox"]',
+          "textarea",
+        ].join(", ")
+      : [
+          "#prompt-textarea",
+          'div[contenteditable="true"][role="textbox"]',
+          "textarea",
+        ].join(", ");
+
+    const editor = [...document.querySelectorAll(editorSelector)].find(isVisible);
 
     if (!editor) {
-      return { ok: false, sent: false, reason: "Không tìm thấy ô soạn thảo ChatGPT." };
+      return {
+        ok: false,
+        sent: false,
+        reason: `Không tìm thấy ô soạn thảo ${PLATFORM_LABEL}.`,
+      };
     }
 
     const normalize = (value) =>
@@ -152,31 +568,36 @@ Quy tắc:
         .trim();
 
     const readEditor = () =>
-      editor.tagName === "TEXTAREA"
+      editor.tagName === "TEXTAREA" || editor.tagName === "INPUT"
         ? editor.value
         : editor.innerText || editor.textContent || "";
 
     if (normalize(readEditor())) {
-      return { ok: false, sent: false, reason: "Ô chat đang có bản nháp; không ghi đè." };
+      return {
+        ok: false,
+        sent: false,
+        reason: "Ô chat đang có bản nháp; không ghi đè.",
+      };
     }
 
     editor.focus();
 
-    if (editor.tagName === "TEXTAREA") {
-      const setter = Object.getOwnPropertyDescriptor(
-        HTMLTextAreaElement.prototype,
-        "value"
-      )?.set;
+    if (editor.tagName === "TEXTAREA" || editor.tagName === "INPUT") {
+      const prototype = editor.tagName === "TEXTAREA"
+        ? HTMLTextAreaElement.prototype
+        : HTMLInputElement.prototype;
+      const setter = Object.getOwnPropertyDescriptor(prototype, "value")?.set;
       if (setter) setter.call(editor, text);
       else editor.value = text;
-
       editor.dispatchEvent(new Event("input", { bubbles: true }));
     } else {
-      const selection = window.getSelection();
-      const range = document.createRange();
-      range.selectNodeContents(editor);
-      selection.removeAllRanges();
-      selection.addRange(range);
+      try {
+        const selection = window.getSelection();
+        const range = document.createRange();
+        range.selectNodeContents(editor);
+        selection.removeAllRanges();
+        selection.addRange(range);
+      } catch {}
 
       let inserted = false;
       try {
@@ -184,41 +605,38 @@ Quy tắc:
       } catch {}
 
       if (!inserted || !normalize(readEditor())) {
-        // Fallback: simulate paste via ClipboardEvent for ProseMirror
         try {
-          const dt = new DataTransfer();
-          dt.setData("text/plain", text);
-          const pasteEvt = new ClipboardEvent("paste", {
+          const data = new DataTransfer();
+          data.setData("text/plain", text);
+          editor.dispatchEvent(new ClipboardEvent("paste", {
             bubbles: true,
             cancelable: true,
-            clipboardData: dt,
-          });
-          editor.dispatchEvent(pasteEvt);
+            clipboardData: data,
+          }));
         } catch {}
       }
 
       if (!normalize(readEditor())) {
         editor.textContent = text;
-        editor.dispatchEvent(
-          new InputEvent("input", {
-            bubbles: true,
-            inputType: "insertText",
-            data: text,
-          })
-        );
+        editor.dispatchEvent(new InputEvent("input", {
+          bubbles: true,
+          inputType: "insertText",
+          data: text,
+        }));
+      } else if (PLATFORM === "gemini") {
+        // Ensure Quill/Angular change detection notices the updated content
+        editor.dispatchEvent(new Event("input", { bubbles: true }));
       }
     }
 
-    await new Promise((resolve) => setTimeout(resolve, 200));
+    await new Promise((resolve) => setTimeout(resolve, 250));
 
     const currentNormalized = normalize(readEditor());
-    // ProseMirror may auto-format markdown fences (```text), so check the stable marker
-    // rather than requiring an exact character-for-character match of the raw fence string.
     if (!editor.isConnected || !currentNormalized.includes("[Local Shell Result]")) {
       return {
         ok: false,
         sent: false,
-        reason: "Đã thử chèn nhưng nội dung composer không chứa kết quả shell.",
+        reason: "Đã thử chèn nhưng composer không xác nhận được kết quả shell.",
       };
     }
 
@@ -230,59 +648,66 @@ Quy tắc:
       };
     }
 
-    const findSendButton = () => {
-      const scope = editor.closest("form") || document;
-      const selectors = [
-        'button[data-testid="send-button"]',
-        'button[data-testid="composer-send-button"]',
-        "button#composer-submit-button",
-        'button[aria-label*="Send" i]',
-        'button[aria-label*="Gửi" i]',
-        'button[type="submit"]',
-      ];
+    const sendSelectors = PLATFORM === "gemini"
+      ? [
+          'button[aria-label="Send message"]',
+          'button[aria-label="Gửi tin nhắn"]',
+          'button[aria-label*="Send" i]',
+          'button[aria-label*="Gửi" i]',
+          "button.send-button",
+          ".send-button",
+          'button[data-test-id="send-button"]',
+          'button[type="submit"]',
+        ]
+      : [
+          'button[data-testid="send-button"]',
+          'button[data-testid="composer-send-button"]',
+          "button#composer-submit-button",
+          'button[aria-label*="Send" i]',
+          'button[aria-label*="Gửi" i]',
+          'button[type="submit"]',
+        ];
 
-      for (const selector of selectors) {
-        const candidates = [...scope.querySelectorAll(selector)];
-        for (const btn of candidates) {
-          const label = (btn.getAttribute("aria-label") || "").toLowerCase();
-          if (label.includes("voice") || label.includes("dictate") || label.includes("stop")) {
+    const findSendButton = () => {
+      const scope = editor.closest("form, .input-area, .text-input-field, chat-input") || document;
+      const scopes = scope !== document ? [scope, document] : [document];
+
+      for (const selector of sendSelectors) {
+        const candidates = [...new Set(
+          scopes.flatMap((container) => [...container.querySelectorAll(selector)])
+        )];
+
+        for (const button of candidates) {
+          const label = (button.getAttribute("aria-label") || "").toLowerCase();
+          if (
+            ["voice", "dictate", "stop", "microphone", "micrô", "thoại", "dừng", "ngừng"].some((word) =>
+              label.includes(word)
+            )
+          ) {
             continue;
           }
-          const rect = btn.getBoundingClientRect();
-          const style = getComputedStyle(btn);
-          const visible =
-            rect.width > 0 &&
-            rect.height > 0 &&
-            style.visibility !== "hidden" &&
-            style.display !== "none";
-          const enabled =
-            !btn.disabled && btn.getAttribute("aria-disabled") !== "true";
-          if (visible && enabled) return btn;
+          if (
+            isVisible(button) &&
+            !button.disabled &&
+            button.getAttribute("aria-disabled") !== "true" &&
+            !button.classList.contains("disabled")
+          ) return button;
         }
       }
       return null;
     };
 
-    const isMessageSubmitted = () => {
-      if (!editor.isConnected) return true;
-      if (!normalize(readEditor())) return true;
-      if (isChatGPTStreaming()) return true;
-      return false;
-    };
+    const isMessageSubmitted = () =>
+      !editor.isConnected || !normalize(readEditor()) || isPlatformStreaming();
 
-    // Wait up to 4s for the Send button to become enabled
     for (let attempt = 0; attempt < 20; attempt++) {
       await new Promise((resolve) => setTimeout(resolve, 200));
 
-      if (!editor.isConnected) {
-        return { ok: true, sent: true, reason: "Composer đã gửi." };
-      }
-
-      const liveNormalized = normalize(readEditor());
-      if (!liveNormalized) {
+      if (!editor.isConnected || !normalize(readEditor())) {
         return { ok: true, sent: true, reason: "Tin nhắn đã được gửi." };
       }
-      if (liveNormalized !== currentNormalized) {
+
+      if (normalize(readEditor()) !== currentNormalized) {
         return {
           ok: true,
           sent: false,
@@ -290,73 +715,39 @@ Quy tắc:
         };
       }
 
-      const sendBtn = findSendButton();
-      if (sendBtn) {
-        sendBtn.click();
-        await new Promise((resolve) => setTimeout(resolve, 350));
+      const sendButton = findSendButton();
+      if (!sendButton) continue;
 
-        if (isMessageSubmitted()) {
-          return { ok: true, sent: true, reason: "Đã bấm nút gửi." };
-        }
+      sendButton.click();
+      await new Promise((resolve) => setTimeout(resolve, 450));
 
-        // Fallback 1: full pointer/mouse sequence on sendBtn
-        try {
-          sendBtn.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
-          sendBtn.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
-          sendBtn.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
-          sendBtn.click();
-        } catch {}
-
-        await new Promise((resolve) => setTimeout(resolve, 300));
-        if (isMessageSubmitted()) {
-          return { ok: true, sent: true, reason: "Đã gửi qua pointer click." };
-        }
-
-        // Fallback 2: press Enter in editor
-        try {
-          editor.focus();
-          editor.dispatchEvent(
-            new KeyboardEvent("keydown", {
-              key: "Enter",
-              code: "Enter",
-              keyCode: 13,
-              which: 13,
-              bubbles: true,
-              cancelable: true,
-            })
-          );
-        } catch {}
-
-        await new Promise((resolve) => setTimeout(resolve, 300));
-        if (isMessageSubmitted()) {
-          return { ok: true, sent: true, reason: "Đã gửi bằng phím Enter." };
-        }
+      if (isMessageSubmitted()) {
+        return { ok: true, sent: true, reason: "Đã gửi qua nút Send." };
       }
-    }
 
-    // Last-resort Enter fallback if no Send button matched (e.g., localized aria-label)
-    try {
-      editor.focus();
-      editor.dispatchEvent(
-        new KeyboardEvent("keydown", {
+      // Fallback keyboard submission; do not click Send a second time.
+      try {
+        editor.focus();
+        editor.dispatchEvent(new KeyboardEvent("keydown", {
           key: "Enter",
           code: "Enter",
           keyCode: 13,
           which: 13,
           bubbles: true,
           cancelable: true,
-        })
-      );
+        }));
+      } catch {}
+
       await new Promise((resolve) => setTimeout(resolve, 350));
       if (isMessageSubmitted()) {
         return { ok: true, sent: true, reason: "Đã gửi bằng phím Enter." };
       }
-    } catch {}
+    }
 
     return {
       ok: true,
       sent: false,
-      reason: "Đã chèn kết quả nhưng không kích hoạt được nút Gửi sau 4 giây.",
+      reason: "Đã chèn kết quả nhưng không xác nhận được thao tác gửi.",
     };
   }
 
@@ -417,10 +808,83 @@ Quy tắc:
     };
   }
 
+  async function bgFetch(url, options = {}) {
+    const { signal, ...fetchOptions } = options;
+
+    if (signal?.aborted) {
+      const err = new Error("Aborted");
+      err.name = "AbortError";
+      throw err;
+    }
+
+    if (chrome?.runtime?.sendMessage) {
+      return new Promise((resolve, reject) => {
+        let settled = false;
+
+        const onAbort = () => {
+          if (settled) return;
+          settled = true;
+          const err = new Error("Aborted");
+          err.name = "AbortError";
+          reject(err);
+        };
+
+        if (signal) {
+          signal.addEventListener("abort", onAbort, { once: true });
+        }
+
+        try {
+          chrome.runtime.sendMessage(
+            {
+              type: "CLS_FETCH",
+              url,
+              method: fetchOptions.method || "GET",
+              headers: fetchOptions.headers || {},
+              body: fetchOptions.body,
+            },
+            (response) => {
+              if (signal) signal.removeEventListener("abort", onAbort);
+              if (settled) return;
+              settled = true;
+
+              if (chrome.runtime.lastError) {
+                reject(new Error(chrome.runtime.lastError.message));
+                return;
+              }
+              if (!response) {
+                reject(new Error("No response from extension background worker"));
+                return;
+              }
+              if (response.status === 0) {
+                reject(new Error(response.error || "Failed to fetch"));
+                return;
+              }
+              resolve({
+                ok: Boolean(response.ok),
+                status: response.status,
+                data: response.data,
+              });
+            }
+          );
+        } catch (err) {
+          if (signal) signal.removeEventListener("abort", onAbort);
+          if (!settled) {
+            settled = true;
+            reject(err);
+          }
+        }
+      });
+    }
+
+    const res = await fetch(url, options);
+    const data = await res.json();
+    return { ok: res.ok, status: res.status, data };
+  }
+
   async function cancelExecution(executionId, baseUrl, token) {
     if (!executionId) return;
     try {
-      await fetch(`${baseUrl}/cancel`, {
+      await bgFetch(`${baseUrl}/cancel`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -458,6 +922,7 @@ Quy tắc:
     const executionId = crypto.randomUUID();
     const abortCtrl = new AbortController();
     activeAborts.set(executionId, abortCtrl);
+    updateStopAllButton();
 
     const barRight = barBtn.parentElement;
     let cancelBtn = null;
@@ -486,24 +951,40 @@ Quy tắc:
     let requestStarted = false;
     try {
       const baseUrl = (config.serverUrl || DEFAULT_CONFIG.serverUrl).replace(/\/$/, "");
+      const sessionId = getSessionId();
+      const shouldReset = pendingSessionReset;
+      pendingSessionReset = false;
       requestStarted = true;
 
-      const res = await fetch(`${baseUrl}/exec`, {
+      const res = await bgFetch(`${baseUrl}/exec`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
           Authorization: `Bearer ${config.token}`,
+          "X-Session-Id": sessionId,
         },
         body: JSON.stringify({
           command,
-          cwd: config.cwd || undefined,
+          initialCwd: config.cwd || undefined,
+          sessionId,
+          resetSession: shouldReset || undefined,
           executionId,
         }),
         signal: abortCtrl.signal,
       });
 
-      const data = await res.json();
+      const data = res.data || {};
       if (!res.ok) {
+        headerInfo.textContent = `Error (${res.status})`;
+        preText.textContent = `Error (${res.status}): ${data.error || "Unknown error"}`;
+        if (source === "auto" && config.stopOnError && config.autoRun) {
+          await chrome.storage.local.set({ autoRun: false });
+          setAutoStatus("Paused (Error)", "Đã tạm dừng Auto-run do lỗi thực thi.");
+        }
+        return false;
+      }
+
+      if (false) {
         headerInfo.textContent = `Error (${res.status})`;
         preText.textContent = `Error (${res.status}): ${data.error || "Unknown error"}`;
         return false;
@@ -535,6 +1016,14 @@ Quy tắc:
         fence,
       ].join("\n");
 
+      if (source === "auto" && config.stopOnError && data.exitCode !== 0 && config.autoRun) {
+        await insertTextAndSend(replyText);
+        await chrome.storage.local.set({ autoRun: false });
+        headerInfo.textContent += ` · Auto paused (exit ${data.exitCode})`;
+        setAutoStatus("Paused (Exit≠0)", `Đã tạm dừng Auto-run vì exit_code=${data.exitCode}.`);
+        return true;
+      }
+
       const forwardResult = await insertTextAndSend(replyText);
       if (!forwardResult.ok) {
         headerInfo.textContent += " · Forward failed";
@@ -543,8 +1032,8 @@ Quy tắc:
         headerInfo.textContent += " · Not sent";
         setAutoStatus("Not sent", forwardResult.reason);
       } else {
-        headerInfo.textContent += " · Sent to ChatGPT ✓";
-        setAutoStatus("Sent", "Kết quả đã được gửi lại ChatGPT.");
+        headerInfo.textContent += ` · Sent to ${PLATFORM_LABEL} ✓`;
+        setAutoStatus("Sent", `Kết quả đã được gửi lại ${PLATFORM_LABEL}.`);
       }
 
       return true;
@@ -559,6 +1048,7 @@ Quy tắc:
       return false;
     } finally {
       activeAborts.delete(executionId);
+      updateStopAllButton();
       delete preEl.dataset.clsExecuting;
 
       if (cancelBtn) {
@@ -599,7 +1089,24 @@ Quy tắc:
 
     const left = document.createElement("div");
     left.className = "cls-bar-left";
-    left.innerHTML = `<span>⚡ Local Shell</span><span class="cls-tag">${lang}</span>`;
+    const titleSpan = document.createElement("span");
+    titleSpan.textContent = "⚡ Local Shell";
+    const tagSpan = document.createElement("span");
+    tagSpan.className = "cls-tag";
+    tagSpan.textContent = lang;
+
+    const cmdText = (codeEl.textContent || "").trim();
+    const readOnly = isReadOnlyCommand(cmdText);
+    const tierSpan = document.createElement("span");
+    tierSpan.className = readOnly ? "cls-tag readonly" : "cls-tag exec";
+    tierSpan.textContent = readOnly ? "Read-only" : "Write / Exec";
+    tierSpan.title = readOnly
+      ? "Lệnh chỉ đọc an toàn (tự chạy khi bật Read-only Auto)"
+      : "Lệnh thay đổi file hoặc thực thi tiến trình";
+
+    left.appendChild(titleSpan);
+    left.appendChild(tagSpan);
+    left.appendChild(tierSpan);
 
     const right = document.createElement("div");
     right.className = "cls-bar-right";
@@ -617,9 +1124,27 @@ Quy tắc:
   }
 
   function getAssistantMessages() {
+    if (PLATFORM === "gemini") {
+      const selectors = [
+        "model-response",
+        '[data-message-author="assistant"]',
+        "message-content",
+        ".model-response-text",
+        ".response-content",
+      ];
+
+      for (const selector of selectors) {
+        const nodes = [...new Set(document.querySelectorAll(selector))];
+        const meaningful = nodes.filter((node) =>
+          (node.innerText || node.textContent || "").trim()
+        );
+        if (meaningful.length) return meaningful;
+      }
+      return [];
+    }
+
     const conversation =
       document.querySelector('[data-thread-find-target="conversation"]') || document;
-
     const unique = (nodes) => [...new Set(nodes)].filter(Boolean);
 
     const legacy = [...conversation.querySelectorAll('[data-message-author-role="assistant"]')];
@@ -634,27 +1159,21 @@ Quy tắc:
       ...conversation.querySelectorAll('[data-markdown-text-style="assistant-message"]'),
     ];
     if (markdown.length) {
-      return unique(
-        markdown.map(
-          (node) =>
-            node.closest('[data-chatgpt-search-unit-key$=":assistant"]') ||
-            node.closest("[data-turn-key]") ||
-            node
-        )
-      );
+      return unique(markdown.map((node) =>
+        node.closest('[data-chatgpt-search-unit-key$=":assistant"]') ||
+        node.closest("[data-turn-key]") ||
+        node
+      ));
     }
 
     const roles = [...conversation.querySelectorAll('[data-conversation-role="assistant"]')];
     if (roles.length) {
-      return unique(
-        roles.map(
-          (node) =>
-            node.closest('[data-chatgpt-search-unit-key$=":assistant"]') ||
-            node.closest("[data-turn-key]") ||
-            node.parentElement ||
-            node
-        )
-      );
+      return unique(roles.map((node) =>
+        node.closest('[data-chatgpt-search-unit-key$=":assistant"]') ||
+        node.closest("[data-turn-key]") ||
+        node.parentElement ||
+        node
+      ));
     }
 
     return [];
@@ -664,7 +1183,7 @@ Quy tắc:
     const messages = getAssistantMessages();
     const latest = messages[messages.length - 1];
     const shouldTrackStreaming =
-      includeStreamingLatest && Boolean(latest) && isChatGPTStreaming();
+      includeStreamingLatest && Boolean(latest) && isPlatformStreaming();
 
     pendingAutoMessages.clear();
 
@@ -683,7 +1202,7 @@ Quy tắc:
   }
 
   function collectLatestAssistantMessage() {
-    if (!config.autoRun) return;
+    if (!isAutoModeActive()) return;
 
     const messages = getAssistantMessages();
     const latest = messages[messages.length - 1];
@@ -729,7 +1248,7 @@ Quy tắc:
   }
 
   function scheduleAutoRunCheck(delay = AUTO_RUN_SETTLE_MS) {
-    if (!config.autoRun || pendingAutoMessages.size === 0) return;
+    if (!isAutoModeActive() || pendingAutoMessages.size === 0) return;
 
     clearTimeout(autoRunTimer);
     autoRunTimer = setTimeout(() => {
@@ -751,12 +1270,18 @@ Quy tắc:
       )
         return false;
       const codeEl = getCodeElement(el);
-      return codeEl && detectLang(el, codeEl) === "shell-exec";
+      if (!codeEl) return false;
+      const codeText = codeEl.textContent || "";
+      if (isManualInstructionBlock(codeText)) return false;
+
+      const lang = detectLang(el, codeEl);
+      if (lang === "shell-exec") return true;
+      return false;
     });
   }
 
   async function processPendingAutoRun() {
-    if (!config.autoRun) {
+    if (!isAutoModeActive()) {
       pendingAutoMessages.clear();
       setAutoStatus("Disabled", "Auto-run đang tắt.");
       return;
@@ -765,8 +1290,8 @@ Quy tắc:
       scheduleAutoRunCheck(AUTO_RUN_RECHECK_MS);
       return;
     }
-    if (isChatGPTStreaming()) {
-      setAutoStatus("Waiting", "Đang chờ ChatGPT hoàn tất phản hồi.");
+    if (isPlatformStreaming()) {
+      setAutoStatus("Waiting", `Đang chờ ${PLATFORM_LABEL} hoàn tất phản hồi.`);
       scheduleAutoRunCheck(AUTO_RUN_RECHECK_MS);
       return;
     }
@@ -815,7 +1340,9 @@ Quy tắc:
 
       const preEl = shellBlocks[0];
       const codeEl = getCodeElement(preEl);
-      const barBtn = preEl.previousElementSibling?.querySelector(".cls-run-btn");
+      const barBtn =
+        preEl.previousElementSibling?.querySelector(".cls-run-btn") ||
+        preEl.parentElement?.querySelector(":scope > .cls-bar .cls-run-btn");
 
       if (!codeEl || !(codeEl.textContent || "").trim() || !barBtn || barBtn.disabled) {
         pendingAutoMessages.add(message);
@@ -829,6 +1356,25 @@ Quy tắc:
         return;
       }
 
+      const cmdText = (codeEl.textContent || "").trim();
+      const readOnly = isReadOnlyCommand(cmdText);
+
+      // Permission check: if full autoRun is off, only allow read-only commands when autoRunReadOnly is on
+      if (!config.autoRun) {
+        if (!config.autoRunReadOnly || !readOnly) {
+          message.dataset.clsAutoProcessed = "done";
+          setAutoStatus("Approval needed", "Lệnh ghi/thực thi cần bấm Run thủ công.");
+          return;
+        }
+      }
+
+      const maxRuns = Math.min(Math.max(Number(config.maxAutoRuns) || 10, 1), 50);
+      if (consecutiveAutoRuns >= maxRuns) {
+        await chrome.storage.local.set({ autoRun: false, autoRunReadOnly: false });
+        setAutoStatus("Limit reached", `Đã đạt giới hạn ${maxRuns} lượt Auto liên tiếp.`);
+        return;
+      }
+
       if (!config.token) {
         setAutoStatus("No token", "Chưa cấu hình Bearer Token.");
         preEl.dataset.clsAutoRunState = "needs-token";
@@ -837,7 +1383,9 @@ Quy tắc:
       }
 
       message.dataset.clsAutoProcessed = "done";
-      setAutoStatus("Running", "Đang tự động thực thi shell-exec.");
+      consecutiveAutoRuns += 1;
+      const modeLabel = config.autoRun ? "Auto" : "Read-only";
+      setAutoStatus("Running", `${modeLabel} lượt ${consecutiveAutoRuns}/${maxRuns}.`);
       await executeBlock(preEl, codeEl, barBtn, "auto");
     } finally {
       autoRunProcessing = false;
@@ -861,12 +1409,13 @@ Quy tắc:
 
     if (isInitialScan) {
       rememberExistingAssistantMessages();
-      setAutoStatus(config.autoRun ? "Ready" : "Disabled", "Sẵn sàng nhận diện lệnh.");
+      const readyLabel = config.autoRun ? "Ready" : config.autoRunReadOnly ? "RO Ready" : "Disabled";
+      setAutoStatus(readyLabel, "Sẵn sàng nhận diện lệnh.");
       return;
     }
 
-    if (!config.autoRun) {
-      setAutoStatus("Disabled", "Bật Auto-run trong popup hoặc pill.");
+    if (!isAutoModeActive()) {
+      setAutoStatus("Disabled", "Bật Auto-run hoặc Read-only Auto trong popup/pill.");
       return;
     }
 
@@ -880,11 +1429,22 @@ Quy tắc:
       pillDot.title = isOnline ? "Local Runner: Online" : "Local Runner: Offline";
     }
     if (autoRunBtn) {
-      autoRunBtn.textContent = config.autoRun ? "Auto: ON" : "Auto: OFF";
-      autoRunBtn.className = config.autoRun ? "cls-pill-btn active" : "cls-pill-btn";
+      if (config.autoRun) {
+        autoRunBtn.textContent = "Auto: FULL";
+        autoRunBtn.className = "cls-pill-btn active";
+        autoRunBtn.title = "Đang tự chạy mọi lệnh (bấm để chuyển sang Read-only)";
+      } else if (config.autoRunReadOnly) {
+        autoRunBtn.textContent = "Auto: RO";
+        autoRunBtn.className = "cls-pill-btn active";
+        autoRunBtn.title = "Chỉ tự chạy lệnh Read-only (bấm để bật Full Auto)";
+      } else {
+        autoRunBtn.textContent = "Auto: OFF";
+        autoRunBtn.className = "cls-pill-btn";
+        autoRunBtn.title = "Tắt Auto (bấm để bật Read-only Auto)";
+      }
     }
     if (autoStatusEl && !lastAutoStatus) {
-      autoStatusEl.textContent = config.autoRun ? "Ready" : "Disabled";
+      autoStatusEl.textContent = config.autoRun ? "Ready" : config.autoRunReadOnly ? "RO Ready" : "Disabled";
     }
   }
 
@@ -902,9 +1462,8 @@ Quy tắc:
   async function checkHealth() {
     try {
       const baseUrl = (config.serverUrl || DEFAULT_CONFIG.serverUrl).replace(/\/$/, "");
-      const res = await fetch(`${baseUrl}/health`);
-      const data = await res.json();
-      isOnline = Boolean(data.ok);
+      const res = await bgFetch(`${baseUrl}/health`);
+      isOnline = Boolean(res.ok && res.data?.ok);
     } catch {
       isOnline = false;
     }
@@ -942,7 +1501,13 @@ Quy tắc:
     });
 
     window.addEventListener("mouseup", () => {
+      if (!isDragging) return;
       isDragging = false;
+      const left = parseFloat(el.style.left);
+      const top = parseFloat(el.style.top);
+      if (Number.isFinite(left) && Number.isFinite(top)) {
+        chrome.storage.local.set({ pillPosition: { left, top } });
+      }
     });
   }
 
@@ -962,23 +1527,60 @@ Quy tắc:
     autoStatusEl.className = "cls-status";
     autoStatusEl.textContent = config.autoRun ? "Ready" : "Disabled";
 
+    stopAllBtn = document.createElement("button");
+    stopAllBtn.type = "button";
+    stopAllBtn.className = "cls-pill-btn danger";
+    stopAllBtn.textContent = "Stop";
+    stopAllBtn.title = "Dừng lệnh đang chạy";
+    stopAllBtn.style.display = "none";
+    stopAllBtn.addEventListener("click", () => cancelAllActiveExecutions());
+
     autoRunBtn = document.createElement("button");
     autoRunBtn.type = "button";
     autoRunBtn.className = "cls-pill-btn";
     autoRunBtn.addEventListener("click", async () => {
-      const next = !config.autoRun;
-      await chrome.storage.local.set({ autoRun: next });
+      // Cycle 3 modes: OFF -> RO (Read-only) -> FULL -> OFF
+      if (!config.autoRun && !config.autoRunReadOnly) {
+        await chrome.storage.local.set({ autoRunReadOnly: true, autoRun: false });
+      } else if (!config.autoRun && config.autoRunReadOnly) {
+        await chrome.storage.local.set({ autoRun: true, autoRunReadOnly: true });
+      } else {
+        await chrome.storage.local.set({ autoRun: false, autoRunReadOnly: false });
+      }
     });
 
     const copyBtn = document.createElement("button");
     copyBtn.type = "button";
     copyBtn.className = "cls-pill-btn";
     copyBtn.textContent = "Prompt";
-    copyBtn.title = "Copy System Prompt";
+    copyBtn.title = "Copy System Prompt kèm ngữ cảnh dự án (CWD, Git, cây thư mục)";
     copyBtn.addEventListener("click", async () => {
-      await navigator.clipboard.writeText(SYSTEM_PROMPT);
-      copyBtn.textContent = "Copied!";
-      setTimeout(() => (copyBtn.textContent = "Prompt"), 1500);
+      copyBtn.textContent = "...";
+      let fullPrompt = SYSTEM_PROMPT;
+      let withContext = false;
+      try {
+        if (config.token) {
+          const baseUrl = (config.serverUrl || DEFAULT_CONFIG.serverUrl).replace(/\/$/, "");
+          const sessionId = getSessionId();
+          const params = new URLSearchParams();
+          if (sessionId) params.set("sessionId", sessionId);
+          if (config.cwd) params.set("cwd", config.cwd);
+          const res = await bgFetch(`${baseUrl}/context?${params.toString()}`, {
+            method: "GET",
+            headers: {
+              Authorization: `Bearer ${config.token}`,
+              "X-Session-Id": sessionId,
+            },
+          });
+          if (res.ok && res.data?.ok && res.data?.formatted) {
+            fullPrompt = `${SYSTEM_PROMPT}\n\n${res.data.formatted}`;
+            withContext = true;
+          }
+        }
+      } catch {}
+      await navigator.clipboard.writeText(fullPrompt);
+      copyBtn.textContent = withContext ? "Copied +Ctx!" : "Copied!";
+      setTimeout(() => (copyBtn.textContent = "Prompt"), 1600);
     });
 
     const dashBtn = document.createElement("button");
@@ -994,10 +1596,24 @@ Quy tắc:
     pill.appendChild(pillDot);
     pill.appendChild(label);
     pill.appendChild(autoStatusEl);
+    pill.appendChild(stopAllBtn);
     pill.appendChild(autoRunBtn);
     pill.appendChild(copyBtn);
     pill.appendChild(dashBtn);
     document.body.appendChild(pill);
+
+    if (
+      config.pillPosition &&
+      typeof config.pillPosition.left === "number" &&
+      typeof config.pillPosition.top === "number"
+    ) {
+      const maxLeft = Math.max(10, window.innerWidth - 360);
+      const maxTop = Math.max(10, window.innerHeight - 60);
+      pill.style.right = "auto";
+      pill.style.bottom = "auto";
+      pill.style.left = `${Math.max(10, Math.min(maxLeft, config.pillPosition.left))}px`;
+      pill.style.top = `${Math.max(10, Math.min(maxTop, config.pillPosition.top))}px`;
+    }
 
     makeDraggable(pill);
     updatePillUI();

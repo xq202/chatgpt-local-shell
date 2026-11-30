@@ -36,6 +36,18 @@
   font-family: ui-monospace, SFMono-Regular, monospace;
 }
 
+.cls-tag.readonly {
+  background: rgba(16, 185, 129, 0.14);
+  color: #34d399;
+  border-color: rgba(16, 185, 129, 0.35);
+}
+
+.cls-tag.exec {
+  background: rgba(245, 158, 11, 0.14);
+  color: #fbbf24;
+  border-color: rgba(245, 158, 11, 0.35);
+}
+
 .cls-run-btn {
   padding: 4px 12px;
   border: none;
@@ -210,4 +222,15 @@
   border-color: #3b82f6;
   color: #93c5fd;
   font-weight: 600;
+}
+
+.cls-pill-btn.danger {
+  background: rgba(220, 38, 38, 0.35);
+  border-color: #ef4444;
+  color: #fca5a5;
+  font-weight: 600;
+}
+
+.cls-pill-btn.danger:hover {
+  background: rgba(220, 38, 38, 0.55);
 }

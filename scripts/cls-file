@@ -1,0 +1,560 @@
+#!/usr/bin/env bun
+import * as fs from "node:fs";
+import * as path from "node:path";
+import * as os from "node:os";
+
+function resolveAllowedRoot(): string {
+  const envRoot = process.env.ALLOWED_ROOT?.trim();
+  if (envRoot) {
+    try {
+      return fs.realpathSync(path.resolve(envRoot));
+    } catch {}
+  }
+  const defaultProjects = path.join(os.homedir(), "Projects");
+  try {
+    if (fs.existsSync(defaultProjects)) {
+      return fs.realpathSync(defaultProjects);
+    }
+  } catch {}
+  return fs.realpathSync(os.homedir());
+}
+
+const ALLOWED_ROOT = resolveAllowedRoot();
+
+function resolveTargetPath(inputPath: string, mustExist = true): string {
+  if (!inputPath) {
+    throw new Error("Missing file path.");
+  }
+  const resolved = path.resolve(process.cwd(), inputPath);
+  if (mustExist) {
+    const real = fs.realpathSync(resolved);
+    if (real !== ALLOWED_ROOT && !real.startsWith(ALLOWED_ROOT + path.sep)) {
+      throw new Error(`Path outside ALLOWED_ROOT (${ALLOWED_ROOT}): ${real}`);
+    }
+    return real;
+  } else {
+    const parent = path.dirname(resolved);
+    fs.mkdirSync(parent, { recursive: true });
+    const realParent = fs.realpathSync(parent);
+    if (realParent !== ALLOWED_ROOT && !realParent.startsWith(ALLOWED_ROOT + path.sep)) {
+      throw new Error(`Path outside ALLOWED_ROOT (${ALLOWED_ROOT}): ${resolved}`);
+    }
+    if (fs.existsSync(resolved)) {
+      const real = fs.realpathSync(resolved);
+      if (real !== ALLOWED_ROOT && !real.startsWith(ALLOWED_ROOT + path.sep)) {
+        throw new Error(`Path outside ALLOWED_ROOT (${ALLOWED_ROOT}): ${real}`);
+      }
+      return real;
+    }
+    return path.join(realParent, path.basename(resolved));
+  }
+}
+
+const BACKUP_ROOT = path.join(ALLOWED_ROOT, ".cls-backups");
+const MAX_BACKUPS_PER_FILE = 15;
+
+interface BackupMeta {
+  id: string;
+  targetPath: string;
+  existed: boolean;
+  timestamp: string;
+  operation: string;
+}
+
+function getBackupDirForFile(filePath: string): string {
+  const rel = path.relative(ALLOWED_ROOT, filePath);
+  const safeSlug = rel.replace(/[^a-zA-Z0-9._-]/g, "_") || "root-file";
+  return path.join(BACKUP_ROOT, safeSlug);
+}
+
+function saveSnapshot(filePath: string, operation: string): string {
+  const dir = getBackupDirForFile(filePath);
+  fs.mkdirSync(dir, { recursive: true });
+  const id = `${Date.now()}-${process.pid}`;
+  const existed = fs.existsSync(filePath);
+  const meta: BackupMeta = {
+    id,
+    targetPath: filePath,
+    existed,
+    timestamp: new Date().toISOString(),
+    operation,
+  };
+  fs.writeFileSync(path.join(dir, `${id}.meta.json`), JSON.stringify(meta, null, 2), "utf-8");
+  if (existed) {
+    fs.copyFileSync(filePath, path.join(dir, `${id}.bak`));
+  }
+
+  // Prune older snapshots beyond MAX_BACKUPS_PER_FILE
+  try {
+    const metas = fs
+      .readdirSync(dir)
+      .filter((f) => f.endsWith(".meta.json"))
+      .sort();
+    while (metas.length > MAX_BACKUPS_PER_FILE) {
+      const oldest = metas.shift()!;
+      const oldId = oldest.replace(/\.meta\.json$/, "");
+      try { fs.unlinkSync(path.join(dir, oldest)); } catch {}
+      try { fs.unlinkSync(path.join(dir, `${oldId}.bak`)); } catch {}
+    }
+  } catch {}
+
+  return id;
+}
+
+function cmdHistory(args: string[]): void {
+  const fileArg = args[0];
+  if (!fileArg) {
+    throw new Error("Usage: cls-file history <path>");
+  }
+  const filePath = resolveTargetPath(fileArg, false);
+  const dir = getBackupDirForFile(filePath);
+  if (!fs.existsSync(dir)) {
+    console.log(`No snapshots found for ${fileArg}`);
+    return;
+  }
+  const metas = fs
+    .readdirSync(dir)
+    .filter((f) => f.endsWith(".meta.json"))
+    .sort()
+    .reverse();
+
+  if (metas.length === 0) {
+    console.log(`No snapshots found for ${fileArg}`);
+    return;
+  }
+
+  console.log(`Snapshots for ${path.relative(process.cwd(), filePath) || fileArg}:`);
+  for (let i = 0; i < metas.length; i++) {
+    const meta: BackupMeta = JSON.parse(fs.readFileSync(path.join(dir, metas[i]), "utf-8"));
+    const tag = i === 0 ? " (latest)" : "";
+    const state = meta.existed ? "modified" : "created-new";
+    console.log(`  [${i + 1}] ${meta.id} · ${meta.timestamp} · ${meta.operation} (${state})${tag}`);
+  }
+}
+
+function cmdUndo(args: string[]): void {
+  const fileArg = args[0];
+  const targetId = args[1];
+  if (!fileArg) {
+    throw new Error("Usage: cls-file undo <path> [snapshotId]");
+  }
+  const filePath = resolveTargetPath(fileArg, false);
+  const dir = getBackupDirForFile(filePath);
+  if (!fs.existsSync(dir)) {
+    throw new Error(`No backup snapshots available for ${fileArg}`);
+  }
+
+  const metas = fs
+    .readdirSync(dir)
+    .filter((f) => f.endsWith(".meta.json"))
+    .sort();
+
+  if (metas.length === 0) {
+    throw new Error(`No backup snapshots available for ${fileArg}`);
+  }
+
+  const chosenMetaFile = targetId
+    ? metas.find((m) => m.startsWith(targetId))
+    : metas[metas.length - 1];
+
+  if (!chosenMetaFile) {
+    throw new Error(`Snapshot "${targetId}" not found for ${fileArg}`);
+  }
+
+  const meta: BackupMeta = JSON.parse(fs.readFileSync(path.join(dir, chosenMetaFile), "utf-8"));
+  const bakFile = path.join(dir, `${meta.id}.bak`);
+  const relDisplay = path.relative(process.cwd(), filePath) || fileArg;
+
+  if (!meta.existed) {
+    if (fs.existsSync(filePath)) {
+      fs.unlinkSync(filePath);
+    }
+    console.log(`Reverted ${relDisplay} (removed newly created file from snapshot ${meta.id})`);
+  } else {
+    if (!fs.existsSync(bakFile)) {
+      throw new Error(`Backup payload missing for snapshot ${meta.id}`);
+    }
+    const content = fs.readFileSync(bakFile, "utf-8");
+    atomicWrite(filePath, content);
+    console.log(`Restored ${relDisplay} to snapshot ${meta.id} (${meta.timestamp})`);
+  }
+
+  // Remove consumed snapshot (and any newer ones if rolling back to an older id)
+  const chosenIdx = metas.indexOf(chosenMetaFile);
+  for (let i = chosenIdx; i < metas.length; i++) {
+    const id = metas[i].replace(/\.meta\.json$/, "");
+    try { fs.unlinkSync(path.join(dir, metas[i])); } catch {}
+    try { fs.unlinkSync(path.join(dir, `${id}.bak`)); } catch {}
+  }
+}
+
+function atomicWrite(filePath: string, content: string): void {
+  const dir = path.dirname(filePath);
+  let mode: number | null = null;
+  try {
+    mode = fs.statSync(filePath).mode;
+  } catch {}
+  const tmp = path.join(dir, `.cls-tmp-${process.pid}-${Date.now()}`);
+  fs.writeFileSync(tmp, content, "utf-8");
+  if (mode !== null) {
+    try { fs.chmodSync(tmp, mode); } catch {}
+  }
+  fs.renameSync(tmp, filePath);
+}
+
+async function readStdin(): Promise<string> {
+  if (process.stdin.isTTY) {
+    return "";
+  }
+  return await new Response(Bun.stdin.stream()).text();
+}
+
+function splitLines(content: string): string[] {
+  if (content === "") return [];
+  const normalized = content.replace(/\r\n/g, "\n");
+  const lines = normalized.split("\n");
+  if (lines.length > 0 && lines[lines.length - 1] === "") {
+    lines.pop();
+  }
+  return lines;
+}
+
+function cmdRead(args: string[]): void {
+  const rawTarget = args[0];
+  if (!rawTarget) {
+    throw new Error("Usage: cls-file read <path>[:start-end] [start] [end]");
+  }
+
+  let fileArg = rawTarget;
+  let startLine: number | undefined;
+  let endLine: number | undefined;
+
+  const rangeMatch = rawTarget.match(/^(.*):(\d+)(?:-(\d+))?$/);
+  if (rangeMatch && !fs.existsSync(rawTarget)) {
+    fileArg = rangeMatch[1];
+    startLine = Number(rangeMatch[2]);
+    endLine = rangeMatch[3] ? Number(rangeMatch[3]) : startLine + 120;
+  }
+
+  if (args[1] !== undefined) startLine = Number(args[1]);
+  if (args[2] !== undefined) endLine = Number(args[2]);
+
+  const filePath = resolveTargetPath(fileArg, true);
+  const stat = fs.statSync(filePath);
+  if (!stat.isFile()) {
+    throw new Error(`Not a file: ${fileArg}`);
+  }
+
+  const content = fs.readFileSync(filePath, "utf-8");
+  const lines = splitLines(content);
+  const total = lines.length;
+
+  if (total === 0) {
+    console.log(`File: ${path.relative(process.cwd(), filePath) || fileArg} (empty, 0 lines)`);
+    return;
+  }
+
+  const s = Math.max(1, startLine ?? 1);
+  const defaultCap = startLine !== undefined ? s + 249 : 250;
+  const e = Math.min(total, endLine ?? defaultCap);
+
+  if (s > total) {
+    throw new Error(`Start line ${s} exceeds total lines (${total}) in ${fileArg}`);
+  }
+
+  const padWidth = String(e).length;
+  console.log(`File: ${path.relative(process.cwd(), filePath) || fileArg} (lines ${s}-${e} of ${total})`);
+  for (let i = s; i <= e; i++) {
+    console.log(`${String(i).padStart(padWidth, " ")} | ${lines[i - 1]}`);
+  }
+  if (e < total && endLine === undefined) {
+    console.log(`... (${total - e} more lines; run: cls-file read ${fileArg} ${e + 1} ${Math.min(total, e + 250)})`);
+  }
+}
+
+interface PatchBlock {
+  search: string;
+  replace: string;
+}
+
+function parsePatchBlocks(stdinText: string): PatchBlock[] {
+  const normalized = stdinText.replace(/\r\n/g, "\n");
+  const blockRegex = /<<<<<<< SEARCH\n([\s\S]*?)\n=======\n([\s\S]*?)\n>>>>>>> REPLACE/g;
+  const blocks: PatchBlock[] = [];
+  let match: RegExpExecArray | null;
+  while ((match = blockRegex.exec(normalized)) !== null) {
+    blocks.push({ search: match[1], replace: match[2] });
+  }
+  if (blocks.length === 0) {
+    throw new Error(
+      "No valid SEARCH/REPLACE blocks found on stdin. Format:\n<<<<<<< SEARCH\nexact old text\n=======\nnew text\n>>>>>>> REPLACE"
+    );
+  }
+  return blocks;
+}
+
+function findLineNumbersOfOccurrences(haystack: string, needle: string): number[] {
+  const lineNums: number[] = [];
+  let idx = 0;
+  while (true) {
+    const found = haystack.indexOf(needle, idx);
+    if (found === -1) break;
+    const lineNum = haystack.slice(0, found).split("\n").length;
+    lineNums.push(lineNum);
+    idx = found + Math.max(1, needle.length);
+  }
+  return lineNums;
+}
+
+async function cmdPatch(args: string[]): Promise<void> {
+  const flags = new Set(args.filter((a) => a.startsWith("--")));
+  const positional = args.filter((a) => !a.startsWith("--"));
+  const fileArg = positional[0];
+  if (!fileArg) {
+    throw new Error("Usage: cls-file patch <path> [--all] <<\x27EOF\x27 ... EOF");
+  }
+
+  const replaceAll = flags.has("--all");
+  const stdinText = await readStdin();
+  if (!stdinText.trim()) {
+    throw new Error("Empty stdin. Pipe SEARCH/REPLACE block(s) via heredoc.");
+  }
+
+  const blocks = parsePatchBlocks(stdinText);
+  const filePath = resolveTargetPath(fileArg, true);
+  const raw = fs.readFileSync(filePath, "utf-8");
+  const usesCrlf = raw.includes("\r\n");
+  let working = raw.replace(/\r\n/g, "\n");
+
+  const summary: string[] = [];
+
+  for (let i = 0; i < blocks.length; i++) {
+    const { search, replace } = blocks[i];
+    if (search === "") {
+      throw new Error(`Block #${i + 1}: SEARCH section cannot be empty.`);
+    }
+    const occurrences = findLineNumbersOfOccurrences(working, search);
+    if (occurrences.length === 0) {
+      throw new Error(
+        `Block #${i + 1}: SEARCH text not found in ${fileArg}. Verify exact indentation and line content with \`cls-file read\`.`
+      );
+    }
+    if (occurrences.length > 1 && !replaceAll) {
+      throw new Error(
+        `Block #${i + 1}: SEARCH text matched ${occurrences.length} locations (lines ${occurrences.join(", ")}). Include 1-2 surrounding lines for a unique match, or pass --all.`
+      );
+    }
+
+    if (replaceAll) {
+      working = working.split(search).join(replace);
+      summary.push(`block #${i + 1}: replaced ${occurrences.length} occurrence(s) at lines ${occurrences.join(", ")}`);
+    } else {
+      const pos = working.indexOf(search);
+      working = working.slice(0, pos) + replace + working.slice(pos + search.length);
+      const newLineCount = replace.split("\n").length;
+      summary.push(`block #${i + 1}: updated at line ${occurrences[0]} (${newLineCount} line(s))`);
+    }
+  }
+
+  const output = usesCrlf ? working.replace(/\n/g, "\r\n") : working;
+  saveSnapshot(filePath, "patch");
+  atomicWrite(filePath, output);
+  console.log(`Patched ${path.relative(process.cwd(), filePath) || fileArg}: ${summary.join("; ")}`);
+}
+
+async function cmdReplaceLines(args: string[]): Promise<void> {
+  const [fileArg, startStr, endStr] = args;
+  if (!fileArg || !startStr || !endStr) {
+    throw new Error("Usage: cls-file replace-lines <path> <start> <end> <<\x27EOF\x27 ... EOF");
+  }
+  const start = Number(startStr);
+  const end = Number(endStr);
+  if (!Number.isInteger(start) || !Number.isInteger(end) || start < 1 || end < start) {
+    throw new Error(`Invalid line range: ${startStr}..${endStr}`);
+  }
+
+  const filePath = resolveTargetPath(fileArg, true);
+  const raw = fs.readFileSync(filePath, "utf-8");
+  const usesCrlf = raw.includes("\r\n");
+  const normalized = raw.replace(/\r\n/g, "\n");
+  const hadTrailingNewline = normalized.endsWith("\n");
+  const lines = splitLines(normalized);
+
+  if (end > lines.length) {
+    throw new Error(`End line ${end} exceeds total lines (${lines.length}) in ${fileArg}`);
+  }
+
+  const stdinText = await readStdin();
+  const replacementLines = stdinText === "" ? [] : splitLines(stdinText);
+
+  lines.splice(start - 1, end - start + 1, ...replacementLines);
+  let nextContent = lines.join("\n");
+  if (hadTrailingNewline && nextContent.length > 0) {
+    nextContent += "\n";
+  }
+  if (usesCrlf) {
+    nextContent = nextContent.replace(/\n/g, "\r\n");
+  }
+
+  saveSnapshot(filePath, `replace-lines:${start}-${end}`);
+  atomicWrite(filePath, nextContent);
+  console.log(
+    `Replaced lines ${start}-${end} in ${path.relative(process.cwd(), filePath) || fileArg} with ${replacementLines.length} line(s) (total now ${lines.length}).`
+  );
+}
+
+async function cmdWrite(args: string[], append = false): Promise<void> {
+  const fileArg = args[0];
+  if (!fileArg) {
+    throw new Error(`Usage: cls-file ${append ? "append" : "write"} <path> <<\x27EOF\x27 ... EOF`);
+  }
+  const filePath = resolveTargetPath(fileArg, false);
+  const stdinText = await readStdin();
+
+  saveSnapshot(filePath, append ? "append" : "write");
+  if (append && fs.existsSync(filePath)) {
+    const existing = fs.readFileSync(filePath, "utf-8");
+    const sep = existing.length > 0 && !existing.endsWith("\n") ? "\n" : "";
+    atomicWrite(filePath, existing + sep + stdinText);
+  } else {
+    atomicWrite(filePath, stdinText);
+  }
+
+  const lineCount = splitLines(stdinText).length;
+  console.log(
+    `${append ? "Appended" : "Wrote"} ${lineCount} line(s) (${Buffer.byteLength(stdinText, "utf-8")} bytes) to ${path.relative(process.cwd(), filePath) || fileArg}`
+  );
+}
+
+const SKIP_DIRS = new Set([".git", "node_modules", ".next", "dist", "build", ".bun", "archive", ".cls-backups"]);
+
+function cmdSearch(args: string[]): void {
+  const flags = new Set(args.filter((a) => a.startsWith("--")));
+  const positional = args.filter((a) => !a.startsWith("--"));
+  const pattern = positional[0];
+  const targetArg = positional[1] || ".";
+
+  if (!pattern) {
+    throw new Error("Usage: cls-file search <pattern> [path] [--regex]");
+  }
+
+  const targetPath = resolveTargetPath(targetArg, true);
+  const isRegex = flags.has("--regex");
+  const regex = isRegex ? new RegExp(pattern) : null;
+  const maxMatches = 60;
+  const matches: string[] = [];
+
+  function walk(current: string): void {
+    if (matches.length >= maxMatches) return;
+    const stat = fs.statSync(current);
+    if (stat.isDirectory()) {
+      const base = path.basename(current);
+      if (SKIP_DIRS.has(base)) return;
+      for (const entry of fs.readdirSync(current)) {
+        walk(path.join(current, entry));
+        if (matches.length >= maxMatches) break;
+      }
+      return;
+    }
+    if (!stat.isFile() || stat.size > 1024 * 1024) return;
+    if (baseIsBinary(current)) return;
+
+    let text: string;
+    try {
+      text = fs.readFileSync(current, "utf-8");
+    } catch {
+      return;
+    }
+    if (text.includes("\u0000")) return;
+
+    const lines = text.replace(/\r\n/g, "\n").split("\n");
+    const rel = path.relative(process.cwd(), current) || current;
+    for (let i = 0; i < lines.length; i++) {
+      const hit = regex ? regex.test(lines[i]) : lines[i].includes(pattern);
+      if (hit) {
+        matches.push(`${rel}:${i + 1}: ${lines[i].trimEnd()}`);
+        if (matches.length >= maxMatches) break;
+      }
+    }
+  }
+
+  walk(targetPath);
+
+  if (matches.length === 0) {
+    console.log(`No matches for "${pattern}" in ${targetArg}`);
+    return;
+  }
+  console.log(matches.join("\n"));
+  if (matches.length >= maxMatches) {
+    console.log(`... (truncated at ${maxMatches} matches)`);
+  }
+}
+
+function baseIsBinary(filePath: string): boolean {
+  const ext = path.extname(filePath).toLowerCase();
+  return [".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".zip", ".gz", ".pdf", ".woff", ".woff2", ".ttf"].includes(ext);
+}
+
+function printHelp(): void {
+  console.log(`cls-file - Safe file helper for chatgpt-local-shell (ALLOWED_ROOT: ${ALLOWED_ROOT})
+
+Commands:
+  cls-file read <path>[:start-end] [start] [end]   Read file with line numbers
+  cls-file search <pattern> [path] [--regex]       Search text/regex across files
+  cls-file patch <path> [--all] <<\x27EOF\x27            Apply exact SEARCH/REPLACE block(s)
+  cls-file replace-lines <path> <start> <end>      Replace inclusive 1-based line range
+  cls-file write <path> <<\x27EOF\x27                    Create or overwrite file atomically
+  cls-file append <path> <<\x27EOF\x27                   Append lines to file
+  cls-file history <path>                          List automatic backup snapshots
+  cls-file undo <path> [snapshotId]                Restore file to previous snapshot`);
+}
+
+async function main(): Promise<void> {
+  const [sub, ...rest] = process.argv.slice(2);
+  switch (sub) {
+    case "read":
+    case "r":
+      cmdRead(rest);
+      break;
+    case "patch":
+    case "p":
+      await cmdPatch(rest);
+      break;
+    case "replace-lines":
+    case "rl":
+      await cmdReplaceLines(rest);
+      break;
+    case "write":
+    case "w":
+      await cmdWrite(rest, false);
+      break;
+    case "append":
+    case "a":
+      await cmdWrite(rest, true);
+      break;
+    case "search":
+    case "s":
+      cmdSearch(rest);
+      break;
+    case "history":
+    case "h":
+      cmdHistory(rest);
+      break;
+    case "undo":
+    case "u":
+      cmdUndo(rest);
+      break;
+    case "-h":
+    case "--help":
+    case undefined:
+      printHelp();
+      break;
+    default:
+      throw new Error(`Unknown subcommand: ${sub}. Run \`cls-file --help\`. `);
+  }
+}
+
+main().catch((err: any) => {
+  console.error(`[cls-file error] ${err?.message || err}`);
+  process.exit(1);
+});

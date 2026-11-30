@@ -44,8 +44,17 @@ describe("ChatGPT Local Shell Runner Server", () => {
     expect(res.status).toBe(200);
     const data = await res.json();
     expect(data.ok).toBe(true);
-    expect(data.version).toBe("1.2.0");
+    expect(data.version).toBe("1.3.0");
     expect(data.port).toBe(PORT);
+  });
+
+  test("OPTIONS /exec should allow Gemini origin via CORS", async () => {
+    const res = await fetch(`${BASE_URL}/exec`, {
+      method: "OPTIONS",
+      headers: { Origin: "https://gemini.google.com" },
+    });
+    expect(res.status).toBe(204);
+    expect(res.headers.get("Access-Control-Allow-Origin")).toBe("https://gemini.google.com");
   });
 
   test("GET / should serve the Web Dashboard HTML", async () => {
@@ -123,9 +132,43 @@ describe("ChatGPT Local Shell Runner Server", () => {
     expect(res.status).toBe(200);
     const data = await res.json();
     expect(data.ok).toBe(true);
-    expect(data.version).toBe("1.2.0");
+    expect(data.version).toBe("1.3.0");
     expect(data.platform).toBeDefined();
     expect(Array.isArray(data.subdirs)).toBe(true);
+  });
+
+  test("POST /cancel should terminate a long-running process", async () => {
+    const executionId = "test-cancel-exec-001";
+    const execPromise = fetch(`${BASE_URL}/exec`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${TEST_TOKEN}`,
+      },
+      body: JSON.stringify({
+        command: "sleep 10",
+        executionId,
+      }),
+    });
+
+    await new Promise((r) => setTimeout(r, 150));
+
+    const cancelRes = await fetch(`${BASE_URL}/cancel`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${TEST_TOKEN}`,
+      },
+      body: JSON.stringify({ executionId }),
+    });
+    expect(cancelRes.status).toBe(200);
+    const cancelData = await cancelRes.json();
+    expect(cancelData.ok).toBe(true);
+    expect(cancelData.cancelled).toBe(true);
+
+    const execRes = await execPromise;
+    const execData = await execRes.json();
+    expect(execData.ok).toBe(false);
   });
 
   test("GET /history should record executed commands", async () => {
@@ -138,5 +181,210 @@ describe("ChatGPT Local Shell Runner Server", () => {
     const data = await res.json();
     expect(Array.isArray(data)).toBe(true);
     expect(data.length).toBeGreaterThan(0);
+  });
+
+  test("cls-file helper should support write, read, patch, search, and ALLOWED_ROOT check", async () => {
+    const tmpRel = ".tmp-cls-file-test.txt";
+    const tmpAbs = path.join(process.cwd(), tmpRel);
+    try {
+      const cmd = [
+        `cls-file write ${tmpRel} <<'INNER_EOF'`,
+        `line one`,
+        `const value = 42;`,
+        `line three`,
+        `INNER_EOF`,
+        `cls-file read ${tmpRel} 2 3`,
+        `cls-file patch ${tmpRel} <<'INNER_EOF'`,
+        `<<<<<<< SEARCH`,
+        `const value = 42;`,
+        `=======`,
+        `const value = 99;`,
+        `>>>>>>> REPLACE`,
+        `INNER_EOF`,
+        `cls-file search "value = 99" ${tmpRel}`,
+      ].join("\n");
+
+      const res = await fetch(`${BASE_URL}/exec`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${TEST_TOKEN}`,
+        },
+        body: JSON.stringify({ command: cmd }),
+      });
+      expect(res.status).toBe(200);
+      const data = await res.json();
+      expect(data.ok).toBe(true);
+      expect(data.stdout).toContain("2 | const value = 42;");
+      expect(data.stdout).toContain("Patched .tmp-cls-file-test.txt");
+      expect(data.stdout).toContain(".tmp-cls-file-test.txt:2: const value = 99;");
+
+      const outsideRes = await fetch(`${BASE_URL}/exec`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${TEST_TOKEN}`,
+        },
+        body: JSON.stringify({ command: "cls-file read /etc/passwd" }),
+      });
+      const outsideData = await outsideRes.json();
+      expect(outsideData.ok).toBe(false);
+      expect(outsideData.stderr).toContain("outside ALLOWED_ROOT");
+    } finally {
+      if (fs.existsSync(tmpAbs)) fs.unlinkSync(tmpAbs);
+    }
+  });
+
+  test("Persistent Session should preserve cwd across requests and support GET/DELETE /session", async () => {
+    const sessionId = "test-session-persist-001";
+    const subDir = path.join(process.cwd(), "extension");
+
+    // 1. Change directory inside session
+    const res1 = await fetch(`${BASE_URL}/exec`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${TEST_TOKEN}`,
+        "X-Session-Id": sessionId,
+      },
+      body: JSON.stringify({ command: "cd extension && pwd" }),
+    });
+    expect(res1.status).toBe(200);
+    const data1 = await res1.json();
+    expect(data1.ok).toBe(true);
+    expect(data1.cwd).toBe(subDir);
+    expect(data1.stdout.trim()).toBe(subDir);
+
+    // 2. Next command without cwd should automatically inherit extension/
+    const res2 = await fetch(`${BASE_URL}/exec`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${TEST_TOKEN}`,
+        "X-Session-Id": sessionId,
+      },
+      body: JSON.stringify({ command: "pwd" }),
+    });
+    expect(res2.status).toBe(200);
+    const data2 = await res2.json();
+    expect(data2.ok).toBe(true);
+    expect(data2.cwd).toBe(subDir);
+    expect(data2.stdout.trim()).toBe(subDir);
+
+    // 3. GET /session should report persisted cwd
+    const getRes = await fetch(`${BASE_URL}/session?sessionId=${sessionId}`, {
+      headers: { Authorization: `Bearer ${TEST_TOKEN}` },
+    });
+    expect(getRes.status).toBe(200);
+    const getData = await getRes.json();
+    expect(getData.ok).toBe(true);
+    expect(getData.exists).toBe(true);
+    expect(getData.cwd).toBe(subDir);
+    expect(getData.commandCount).toBe(2);
+
+    // 4. DELETE /session should clear session state
+    const delRes = await fetch(`${BASE_URL}/session?sessionId=${sessionId}`, {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${TEST_TOKEN}` },
+    });
+    expect(delRes.status).toBe(200);
+    const delData = await delRes.json();
+    expect(delData.deleted).toBe(true);
+  });
+
+  test("GET /context should return directory tree, git info, and project guide", async () => {
+    const res = await fetch(`${BASE_URL}/context`, {
+      headers: { Authorization: `Bearer ${TEST_TOKEN}` },
+    });
+    expect(res.status).toBe(200);
+    const data = await res.json();
+    expect(data.ok).toBe(true);
+    expect(data.cwd).toBe(process.cwd());
+    expect(data.tree).toContain("server.ts");
+    expect(data.tree).toContain("extension/");
+    expect(data.git.isGit).toBe(true);
+    expect(typeof data.git.branch).toBe("string");
+    expect(["AGENTS.md", "README.md"]).toContain(data.guide?.fileName);
+    expect(data.formatted).toContain("--- Ngữ cảnh dự án hiện tại ---");
+  });
+
+  test("cls-file should auto-snapshot on write/patch and support history + undo", async () => {
+    const tmpRel = ".tmp-cls-undo-test.txt";
+    const tmpAbs = path.join(process.cwd(), tmpRel);
+    try {
+      if (fs.existsSync(tmpAbs)) fs.unlinkSync(tmpAbs);
+
+      // 1. Create new file with cls-file write
+      const writeRes = await fetch(`${BASE_URL}/exec`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${TEST_TOKEN}`,
+        },
+        body: JSON.stringify({
+          command: "cls-file write " + tmpRel + " <<'IN_EOF'\nversion 1\nIN_EOF",
+        }),
+      });
+      const writeData = await writeRes.json();
+      expect(writeData.ok).toBe(true);
+      expect(fs.readFileSync(tmpAbs, "utf-8")).toBe("version 1\n");
+
+      // 2. Patch file to version 2
+      const patchRes = await fetch(`${BASE_URL}/exec`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${TEST_TOKEN}`,
+        },
+        body: JSON.stringify({
+          command: "cls-file patch " + tmpRel + " <<'IN_EOF'\n<<<<<<< SEARCH\nversion 1\n=======\nversion 2\n>>>>>>> REPLACE\nIN_EOF",
+        }),
+      });
+      const patchData = await patchRes.json();
+      expect(patchData.ok).toBe(true);
+      expect(fs.readFileSync(tmpAbs, "utf-8")).toBe("version 2\n");
+
+      // 3. Check history shows 2 snapshots
+      const histRes = await fetch(`${BASE_URL}/exec`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${TEST_TOKEN}`,
+        },
+        body: JSON.stringify({ command: `cls-file history ${tmpRel}` }),
+      });
+      const histData = await histRes.json();
+      expect(histData.ok).toBe(true);
+      expect(histData.stdout).toContain("patch (modified)");
+      expect(histData.stdout).toContain("write (created-new)");
+
+      // 4. First undo restores version 1
+      const undo1Res = await fetch(`${BASE_URL}/exec`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${TEST_TOKEN}`,
+        },
+        body: JSON.stringify({ command: `cls-file undo ${tmpRel}` }),
+      });
+      const undo1Data = await undo1Res.json();
+      expect(undo1Data.ok).toBe(true);
+      expect(fs.readFileSync(tmpAbs, "utf-8")).toBe("version 1\n");
+
+      // 5. Second undo removes newly created file
+      const undo2Res = await fetch(`${BASE_URL}/exec`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${TEST_TOKEN}`,
+        },
+        body: JSON.stringify({ command: `cls-file undo ${tmpRel}` }),
+      });
+      const undo2Data = await undo2Res.json();
+      expect(undo2Data.ok).toBe(true);
+      expect(fs.existsSync(tmpAbs)).toBe(false);
+    } finally {
+      if (fs.existsSync(tmpAbs)) fs.unlinkSync(tmpAbs);
+    }
   });
 });

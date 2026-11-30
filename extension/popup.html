@@ -2,7 +2,7 @@
 <html lang="vi">
 <head>
   <meta charset="UTF-8" />
-  <title>ChatGPT Local Shell</title>
+  <title>ChatGPT + Gemini Local Shell</title>
   <style>
     :root {
       --bg: #0f172a;
@@ -210,7 +210,7 @@
 </head>
 <body>
   <div class="header">
-    <h2>⚡ Local Shell <span style="font-size:11px; color:var(--text-muted); font-weight:normal;">v1.2.0</span></h2>
+    <h2>⚡ Local Shell <span style="font-size:11px; color:var(--text-muted); font-weight:normal;">v1.3.0</span></h2>
     <span id="healthBadge" class="badge">Checking...</span>
   </div>
 
@@ -241,8 +241,18 @@
   <div class="toggles-card">
     <div class="check-row">
       <div>
-        <span>Tự động chạy (Auto-run)</span>
-        <small>Tự thực thi code block mới nhất</small>
+        <span>Tự chạy lệnh chỉ đọc (Read-only Auto)</span>
+        <small>Tự chạy ls, cat, cls-file read/search, git status</small>
+      </div>
+      <label class="switch">
+        <input id="autoRunReadOnly" type="checkbox" />
+        <span class="slider"></span>
+      </label>
+    </div>
+    <div class="check-row">
+      <div>
+        <span>Tự động chạy tất cả (Full Auto-run)</span>
+        <small>Tự thực thi cả lệnh ghi file & chạy build/test</small>
       </div>
       <label class="switch">
         <input id="autoRun" type="checkbox" />
@@ -259,6 +269,23 @@
         <span class="slider"></span>
       </label>
     </div>
+    <div class="check-row">
+      <div>
+        <span>Dừng Auto khi lỗi (exit ≠ 0)</span>
+        <small>Tránh vòng lặp nếu lệnh thất bại</small>
+      </div>
+      <label class="switch">
+        <input id="stopOnError" type="checkbox" />
+        <span class="slider"></span>
+      </label>
+    </div>
+    <div class="check-row">
+      <div>
+        <span>Giới hạn lượt Auto liên tiếp</span>
+        <small>Tối đa lượt tự chạy trước khi nghỉ</small>
+      </div>
+      <input id="maxAutoRuns" type="number" min="1" max="50" style="width:62px; text-align:center;" />
+    </div>
   </div>
 
   <div class="actions-grid">
@@ -270,7 +297,7 @@
   <div id="status" class="status-msg"></div>
 
   <div class="footer-links">
-    <span>Cầu nối Codex cho ChatGPT Web</span>
+    <span>Cầu nối Local Shell cho ChatGPT và Gemini</span>
     <a id="dashboardLink" href="#" target="_blank">Mở Web UI ↗</a>
   </div>
 
