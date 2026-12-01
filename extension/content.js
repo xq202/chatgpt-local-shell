@@ -501,7 +501,7 @@ ls -la
   }
 
   // Auto-run tracking
-  const knownAssistantMessages = new WeakSet();
+  let knownAssistantMessages = new WeakSet();
   const pendingAutoMessages = new Set();
   let autoRunTimer = null;
   let autoRunProcessing = false;
@@ -2787,7 +2787,7 @@ ls -la
         lastPathname = location.pathname;
         lastLocalActivityChars = 0;
         consecutiveAutoRuns = 0;
-        knownAssistantMessages.clear();
+        knownAssistantMessages = new WeakSet();
         pendingAutoMessages.clear();
         clearTimeout(autoRunTimer);
         autoRunTimer = null;
