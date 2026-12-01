@@ -138,11 +138,49 @@ document.addEventListener("DOMContentLoaded", async () => {
   updateDashboardLink();
   serverUrlInput.addEventListener("input", updateDashboardLink);
 
+  // Keep the current allowed root in sync with the selected Runner Server via authenticated /info.
+  const refreshAllowedRoot = async (healthData = null) => {
+    const health = healthData || (await checkHealth(serverUrlInput.value));
+    if (!health) {
+      allowedRoot = "";
+      return { ok: false, reason: "offline", allowedRoot: "" };
+    }
+
+    if (health.allowedRoot) {
+      allowedRoot = health.allowedRoot;
+      return { ok: true, allowedRoot };
+    }
+
+    const token = tokenInput.value.trim();
+    if (!token) {
+      allowedRoot = "";
+      return { ok: false, reason: "missing-token", allowedRoot: "" };
+    }
+
+    const baseUrl = (serverUrlInput.value.trim() || DEFAULT_CONFIG.serverUrl).replace(/\/$/, "");
+    try {
+      const res = await fetch(`${baseUrl}/info`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (res.status === 401 || res.status === 403) {
+        allowedRoot = "";
+        return { ok: false, reason: "unauthorized", allowedRoot: "" };
+      }
+      const info = await res.json();
+      if (res.ok && info?.ok && info.allowedRoot) {
+        allowedRoot = info.allowedRoot;
+        return { ok: true, allowedRoot };
+      }
+    } catch {}
+
+    allowedRoot = "";
+    return { ok: false, reason: "unknown", allowedRoot: "" };
+  };
+
   // Initial health check
-  const healthData = await checkHealth(serverUrlInput.value);
-  allowedRoot = healthData?.allowedRoot || "";
-  if (healthData && !cwdInput.value && allowedRoot) {
-    cwdInput.value = allowedRoot;
+  const initialRoot = await refreshAllowedRoot();
+  if (initialRoot.ok && !cwdInput.value && initialRoot.allowedRoot) {
+    cwdInput.value = initialRoot.allowedRoot;
   }
 
   // Toggle token visibility
@@ -158,22 +196,15 @@ document.addEventListener("DOMContentLoaded", async () => {
     showStatus("Đang kiểm tra kết nối...");
     const data = await checkHealth(serverUrlInput.value, true);
     if (data) {
-      allowedRoot = data.allowedRoot || "";
-      showStatus(`Kết nối thành công! Root: ${data.allowedRoot || "OK"}`);
-      if (!cwdInput.value && allowedRoot) {
-        cwdInput.value = allowedRoot;
+      const rootResult = await refreshAllowedRoot(data);
+      showStatus(`Kết nối thành công! Root: ${rootResult.allowedRoot || "OK"}`);
+      if (!cwdInput.value && rootResult.allowedRoot) {
+        cwdInput.value = rootResult.allowedRoot;
       }
     } else {
       showStatus("Không thể kết nối tới Runner Server. Hãy kiểm tra lại URL.", true);
     }
   });
-
-  // Keep the current allowed root in sync with the selected Runner Server.
-  const refreshAllowedRoot = async () => {
-    const data = await checkHealth(serverUrlInput.value);
-    allowedRoot = data?.allowedRoot || "";
-    return allowedRoot;
-  };
 
   // Render the current directory's child folders without injecting HTML.
   const renderDirectoryList = () => {
@@ -293,14 +324,20 @@ document.addEventListener("DOMContentLoaded", async () => {
     }
 
     cwdPicker.hidden = false;
-    const root = await refreshAllowedRoot();
-    if (!root) {
+    const rootResult = await refreshAllowedRoot();
+    if (!rootResult.ok) {
       cwdPickerMessage.style.color = "#f87171";
-      cwdPickerMessage.textContent = "Không kết nối được Runner Server.";
+      if (rootResult.reason === "missing-token") {
+        cwdPickerMessage.textContent = "Hãy nhập Bearer Token để duyệt thư mục.";
+      } else if (rootResult.reason === "unauthorized") {
+        cwdPickerMessage.textContent = "Bearer Token không hợp lệ.";
+      } else {
+        cwdPickerMessage.textContent = "Không kết nối được Runner Server.";
+      }
       return;
     }
 
-    await loadDirectory(cwdInput.value.trim() || root);
+    await loadDirectory(cwdInput.value.trim() || rootResult.allowedRoot);
   });
 
   cwdRootBtn.addEventListener("click", () => {
@@ -371,10 +408,14 @@ document.addEventListener("DOMContentLoaded", async () => {
 
   // Root shortcut
   document.getElementById("autoCwdBtn").addEventListener("click", async () => {
-    const root = await refreshAllowedRoot();
-    if (root) {
-      cwdInput.value = root;
+    const rootResult = await refreshAllowedRoot();
+    if (rootResult.ok && rootResult.allowedRoot) {
+      cwdInput.value = rootResult.allowedRoot;
       showStatus("Đã chuyển CWD về thư mục gốc!");
+    } else if (rootResult.reason === "missing-token") {
+      showStatus("Hãy nhập Bearer Token trước.", true);
+    } else if (rootResult.reason === "unauthorized") {
+      showStatus("Bearer Token không hợp lệ.", true);
     } else {
       showStatus("Server offline hoặc không tìm thấy allowedRoot.", true);
     }
