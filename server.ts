@@ -6,9 +6,43 @@ import * as crypto from "node:crypto";
 const VERSION = "1.6.1";
 const HOST = process.env.HOST || "127.0.0.1";
 const PORT = Number(process.env.PORT || 19888);
+const STATE_DIR = process.env.CLS_STATE_DIR?.trim()
+  ? path.resolve(process.env.CLS_STATE_DIR.trim())
+  : path.join(os.homedir(), ".chatgpt-local-shell");
+const PROJECT_CONFIG_PATH = path.join(STATE_DIR, "project.json");
 
-// Default to the directory where the backend server is launched (unless ALLOWED_ROOT is explicitly set)
+function resolvePersistedProjectRoot(): string | null {
+  try {
+    const config = JSON.parse(fs.readFileSync(PROJECT_CONFIG_PATH, "utf-8"));
+    if (typeof config?.projectRoot !== "string" || !config.projectRoot.trim()) return null;
+    const real = fs.realpathSync(config.projectRoot);
+    if (!fs.statSync(real).isDirectory()) return null;
+    return real;
+  } catch {
+    return null;
+  }
+}
+
+function persistProjectRoot(projectRoot: string): void {
+  fs.mkdirSync(STATE_DIR, { recursive: true, mode: 0o700 });
+  const tempPath = `${PROJECT_CONFIG_PATH}.${process.pid}.tmp`;
+  try {
+    fs.writeFileSync(
+      tempPath,
+      JSON.stringify({ projectRoot, updatedAt: new Date().toISOString() }, null, 2) + "\n",
+      { encoding: "utf-8", mode: 0o600 }
+    );
+    fs.renameSync(tempPath, PROJECT_CONFIG_PATH);
+  } catch (err) {
+    try { fs.unlinkSync(tempPath); } catch {}
+    throw err;
+  }
+}
+
+// A saved project takes precedence over the launch-time default.
 function resolveInitialAllowedRoot(): string {
+  const persistedRoot = resolvePersistedProjectRoot();
+  if (persistedRoot) return persistedRoot;
   const envRoot = process.env.ALLOWED_ROOT?.trim();
   if (envRoot) {
     try {
@@ -53,7 +87,7 @@ function resolveShellBinary(): string {
   return process.env.SHELL || Bun.which("bash") || "bash";
 }
 
-const ALLOWED_ROOT = resolveInitialAllowedRoot();
+let ALLOWED_ROOT = resolveInitialAllowedRoot();
 const MAX_OUTPUT_CHARS = 32000;
 const OUTPUT_MODE_LIMITS = {
   compact: 1500,
@@ -84,7 +118,7 @@ function getOrCreateToken(): string {
   }
 
   const candidateDirs = [
-    path.join(os.homedir(), ".chatgpt-local-shell"),
+    STATE_DIR,
     path.join(process.cwd(), ".chatgpt-local-shell"),
   ];
 
@@ -133,10 +167,18 @@ function corsHeaders(req: Request): Record<string, string> {
   };
 }
 
+function isPathInsideRoot(root: string, target: string): boolean {
+  const relative = path.relative(root, target);
+  return relative === "" ||
+    (relative !== ".." &&
+      !relative.startsWith(`..${path.sep}`) &&
+      !path.isAbsolute(relative));
+}
+
 function resolveSafeCwd(requestedCwd?: string): string {
   const target = requestedCwd?.trim() ? path.resolve(requestedCwd.trim()) : ALLOWED_ROOT;
   const real = fs.realpathSync(target);
-  if (real !== ALLOWED_ROOT && !real.startsWith(ALLOWED_ROOT + path.sep)) {
+  if (!isPathInsideRoot(ALLOWED_ROOT, real)) {
     throw new Error(`CWD must be inside allowed root: ${ALLOWED_ROOT} (attempted ${real})`);
   }
   if (!fs.statSync(real).isDirectory()) {
@@ -145,26 +187,48 @@ function resolveSafeCwd(requestedCwd?: string): string {
   return real;
 }
 
-const LOGS_DIR = path.join(ALLOWED_ROOT, ".cls-logs");
+// Browsing can traverse any directory accessible to the local OS user.
+// This does not expand the execution boundary: only the selected project root is executable.
+function resolveBrowsableDirectory(requestedPath?: string): string {
+  const target = requestedPath?.trim() ? path.resolve(requestedPath.trim()) : ALLOWED_ROOT;
+  const real = fs.realpathSync(target);
+  if (!fs.statSync(real).isDirectory()) {
+    throw new Error(`Target path is not a directory: ${real}`);
+  }
+  fs.accessSync(real, fs.constants.R_OK | fs.constants.X_OK);
+  return real;
+}
+
+function resolveNewProjectRoot(requestedPath: string): string {
+  if (!requestedPath?.trim()) throw new Error("Missing project directory");
+  const real = fs.realpathSync(path.resolve(requestedPath.trim()));
+  if (!fs.statSync(real).isDirectory()) {
+    throw new Error(`Target path is not a directory: ${real}`);
+  }
+  fs.accessSync(real, fs.constants.R_OK | fs.constants.W_OK | fs.constants.X_OK);
+  return real;
+}
+
 const MAX_LOG_FILES = 50;
 
 function persistFullOutputLog(executionId: string, stream: "stdout" | "stderr", fullText: string): string | null {
+  const logsDir = path.join(ALLOWED_ROOT, ".cls-logs");
   try {
-    fs.mkdirSync(LOGS_DIR, { recursive: true });
+    fs.mkdirSync(logsDir, { recursive: true });
     const fileName = `${executionId}.${stream}.log`;
-    const fullPath = path.join(LOGS_DIR, fileName);
+    const fullPath = path.join(logsDir, fileName);
     fs.writeFileSync(fullPath, fullText, "utf-8");
 
     // Prune oldest logs beyond MAX_LOG_FILES
     const entries = fs
-      .readdirSync(LOGS_DIR)
+      .readdirSync(logsDir)
       .filter((f) => f.endsWith(".log"))
-      .map((f) => ({ name: f, mtime: fs.statSync(path.join(LOGS_DIR, f)).mtimeMs }))
+      .map((f) => ({ name: f, mtime: fs.statSync(path.join(logsDir, f)).mtimeMs }))
       .sort((a, b) => a.mtime - b.mtime);
 
     while (entries.length > MAX_LOG_FILES) {
       const oldest = entries.shift()!;
-      try { fs.unlinkSync(path.join(LOGS_DIR, oldest.name)); } catch {}
+      try { fs.unlinkSync(path.join(logsDir, oldest.name)); } catch {}
     }
 
     return path.relative(ALLOWED_ROOT, fullPath).replace(/\\/g, "/");
@@ -1111,43 +1175,78 @@ function getDashboardHtml(): string {
       if (btn) btn.textContent = tokenVisible ? "Hide" : "Show";
     }
 
-    function copyToken() {
-      navigator.clipboard.writeText(REAL_TOKEN);
-      alert("Bearer Token copied to clipboard!");
+    async function copyText(value) {
+      try {
+        if (navigator.clipboard && window.isSecureContext) {
+          await navigator.clipboard.writeText(value);
+          return;
+        }
+        const area = document.createElement("textarea");
+        area.value = value;
+        area.style.position = "fixed";
+        area.style.opacity = "0";
+        document.body.appendChild(area);
+        area.select();
+        const copied = document.execCommand("copy");
+        area.remove();
+        if (!copied) throw new Error("Clipboard permission denied");
+      } catch (err) {
+        throw new Error("Clipboard failed: " + (err?.message || err));
+      }
+    }
+
+    async function copyToken() {
+      try {
+        await copyText(REAL_TOKEN);
+        alert("Bearer Token copied to clipboard!");
+      } catch (err) {
+        alert(err.message);
+      }
     }
 
     async function copyPrompt() {
-      let prompt = \`Bạn đang làm việc với cầu nối Local Shell trên máy tính của tôi, dùng trong ChatGPT hoặc Google Gemini.
-Khi cần kiểm tra file, đọc code, sửa file hoặc chạy lệnh trên máy tôi, hãy xuất ĐÚNG một code block có ngôn ngữ là \\\`shell-exec\\\` chứa lệnh bash cần chạy, ví dụ:
+      const tick = String.fromCharCode(96);
+      let prompt = [
+        "Bạn đang làm việc với cầu nối Local Shell trên máy tính của tôi, dùng trong ChatGPT hoặc Google Gemini.",
+        "Khi cần kiểm tra file, đọc code, sửa file hoặc chạy lệnh trên máy tôi, hãy xuất ĐÚNG một code block có ngôn ngữ là " + tick + "shell-exec" + tick + " chứa lệnh bash cần chạy, ví dụ:",
+        "",
+        tick.repeat(3) + "shell-exec",
+        "ls -la",
+        tick.repeat(3),
+        "",
+        "Công cụ thao tác file có sẵn (ưu tiên dùng thay vì sed/awk/bun -e):",
+        "- " + tick + "cls-file read <path> [start] [end]" + tick + " : đọc file kèm số dòng (mặc định tối đa 250 dòng/lần)",
+        "- " + tick + "cls-file search <pattern> [path]" + tick + " : tìm chuỗi/regex trong thư mục",
+        "- " + tick + "cls-file patch <path> <<'EOF'" + tick + " : sửa chính xác theo khối SEARCH/REPLACE",
+        "- " + tick + "cls-file replace-lines <path> <start> <end>" + tick + " : thay thế khoảng dòng",
+        "- " + tick + "cls-file write <path>" + tick + " : tạo mới hoặc ghi đè file an toàn",
+        "- " + tick + "cls-file undo <path>" + tick + " / " + tick + "cls-file history <path>" + tick + " : hoàn tác hoặc xem lịch sử backup",
+        "",
+        "Quy tắc:",
+        "- Chỉ xuất lệnh " + tick + "shell-exec" + tick + " khi cần thao tác trên máy thật, KHÔNG dùng sandbox nội bộ của bạn.",
+        "- Thư mục làm việc (" + tick + "cwd" + tick + ") được giữ xuyên suốt phiên chat.",
+        "- Chờ kết quả " + tick + "[Local Shell Result]" + tick + " rồi mới tiếp tục bước tiếp theo.",
+        "- Ưu tiên lệnh ngắn gọn, an toàn, không in output quá dài."
+      ].join(String.fromCharCode(10));
 
-\\\\\`\\\\\`\\\\\`shell-exec
-ls -la
-\\\\\`\\\\\`\\\\\`
-
-Công cụ thao tác file có sẵn (ưu tiên dùng thay vì sed/awk/bun -e):
-- \\\`cls-file read <path> [start] [end]\\\` : đọc file kèm số dòng (mặc định tối đa 250 dòng/lần)
-- \\\`cls-file search <pattern> [path]\\\` : tìm chuỗi/regex trong thư mục
-- \\\`cls-file patch <path> <<'EOF'\\\` : sửa chính xác theo khối \\\`<<<<<<< SEARCH ... ======= ... >>>>>>> REPLACE\\\`
-- \\\`cls-file replace-lines <path> <start> <end> <<'EOF'\\\` : thay thế khoảng dòng
-- \\\`cls-file write <path> <<'EOF'\\\` : tạo mới hoặc ghi đè file an toàn
-- \\\`cls-file undo <path>\\\` / \\\`cls-file history <path>\\\` : hoàn tác thay đổi gần nhất hoặc xem lịch sử backup
-
-Quy tắc:
-- Chỉ xuất lệnh \\\`shell-exec\\\` khi cần thao tác trên máy thật, KHÔNG dùng sandbox nội bộ của bạn.
-- Thư mục làm việc (\\\`cwd\\\`) được giữ xuyên suốt phiên chat: nếu đã \\\`cd <project>\\\`, các lượt sau không cần \\\`cd\\\` lại.
-- Chờ tôi (hoặc extension) gửi lại kết quả \\\`[Local Shell Result]\\\` rồi mới tiếp tục bước tiếp theo.
-- Ưu tiên lệnh ngắn gọn, an toàn, không in output quá dài.\`;
       try {
         const res = await fetch("/context", {
           headers: { Authorization: "Bearer " + REAL_TOKEN },
         });
         const data = await res.json();
         if (res.ok && data && data.ok && data.formatted) {
-          prompt += "\\n\\n" + data.formatted;
+          prompt += String.fromCharCode(10).repeat(2) + data.formatted;
         }
-      } catch {}
-      await navigator.clipboard.writeText(prompt);
-      alert("System prompt + project context copied to clipboard!");
+      } catch (err) {
+        console.warn("Could not load project context:", err);
+      }
+
+      try {
+        await copyText(prompt);
+        alert("System prompt + project context copied to clipboard!");
+      } catch (err) {
+        alert(err.message);
+      }
     }
 
     async function runTestCmd() {
@@ -1190,14 +1289,14 @@ Quy tắc:
         const list = await res.json();
         const tbody = document.getElementById("historyBody");
         if (!list.length) return;
-        tbody.innerHTML = list.map(item => \`
-          <tr>
-            <td style="color:var(--text-muted); font-size:12px;">\${item.timestamp}</td>
-            <td><code>\${item.command}</code></td>
-            <td class="\${item.ok ? 'exit-ok' : 'exit-err'}">\${item.exitCode}</td>
-            <td style="color:var(--text-muted);">\${item.durationMs}ms</td>
-          </tr>
-        \`).join("");
+        tbody.innerHTML = list.map(item =>
+          "<tr>" +
+          '<td style="color:var(--text-muted); font-size:12px;">' + escHtml(item.timestamp) + "</td>" +
+          "<td><code>" + escHtml(item.command) + "</code></td>" +
+          '<td class="' + (item.ok ? "exit-ok" : "exit-err") + '">' + escHtml(item.exitCode) + "</td>" +
+          '<td style="color:var(--text-muted);">' + escHtml(item.durationMs) + "ms</td>" +
+          "</tr>"
+        ).join("");
       } catch {}
     }
 
@@ -1229,13 +1328,12 @@ Bun.serve({
       });
     }
 
-    // Health check endpoint (public)
+    // Health check endpoint (public - avoid exposing host filesystem paths)
     if (req.method === "GET" && url.pathname === "/health") {
       return Response.json(
         {
           ok: true,
           version: VERSION,
-          allowedRoot: ALLOWED_ROOT,
           port: PORT,
           activeProcesses: activeProcesses.size,
           uptime: Math.floor(process.uptime()),
@@ -1253,6 +1351,43 @@ Bun.serve({
         { ok: false, error: "Unauthorized: invalid or missing Bearer token" },
         { status: 401, headers }
       );
+    }
+
+    // Change and persist the active main project directory.
+    if (req.method === "POST" && url.pathname === "/project-root") {
+      if (activeProcesses.size > 0) {
+        return Response.json(
+          { ok: false, error: "Không thể đổi dự án khi vẫn còn lệnh đang chạy." },
+          { status: 409, headers }
+        );
+      }
+
+      let body: { path?: string } = {};
+      try {
+        body = await req.json();
+      } catch {
+        return Response.json({ ok: false, error: "Invalid JSON body" }, { status: 400, headers });
+      }
+
+      try {
+        const nextRoot = resolveNewProjectRoot(body.path || "");
+        persistProjectRoot(nextRoot);
+
+        if (nextRoot !== ALLOWED_ROOT) {
+          ALLOWED_ROOT = nextRoot;
+          sessions.clear();
+        }
+
+        return Response.json(
+          { ok: true, projectRoot: ALLOWED_ROOT, allowedRoot: ALLOWED_ROOT },
+          { headers }
+        );
+      } catch (err: any) {
+        return Response.json(
+          { ok: false, error: err?.message || "Cannot use this project directory" },
+          { status: 403, headers }
+        );
+      }
     }
 
     // System info & allowed directories list
@@ -1278,6 +1413,62 @@ Bun.serve({
           subdirs,
           activeTasks: activeProcesses.size,
           activeSessions: sessions.size,
+        },
+        { headers }
+      );
+    }
+
+    // Browse any directory readable by the OS account running this local server.
+    if (req.method === "GET" && url.pathname === "/directories") {
+      let targetDir: string;
+      try {
+        targetDir = resolveBrowsableDirectory(url.searchParams.get("cwd") || undefined);
+      } catch (err: any) {
+        return Response.json(
+          { ok: false, error: err?.message || "Invalid or inaccessible directory" },
+          { status: 403, headers }
+        );
+      }
+
+      let entries: fs.Dirent[];
+      try {
+        entries = fs
+          .readdirSync(targetDir, { withFileTypes: true })
+          .filter((entry) => entry.isDirectory())
+          .filter((entry) => {
+            try {
+              fs.accessSync(path.join(targetDir, entry.name), fs.constants.R_OK | fs.constants.X_OK);
+              return true;
+            } catch {
+              return false;
+            }
+          })
+          .sort((a, b) => a.name.localeCompare(b.name));
+      } catch {
+        return Response.json(
+          { ok: false, error: "Cannot read this directory" },
+          { status: 403, headers }
+        );
+      }
+
+      const filesystemRoot = path.parse(targetDir).root;
+      const isFilesystemRoot = targetDir === filesystemRoot;
+      const limit = 250;
+      return Response.json(
+        {
+          ok: true,
+          cwd: targetDir,
+          parent: isFilesystemRoot ? null : path.dirname(targetDir),
+          isRoot: targetDir === ALLOWED_ROOT,
+          isFilesystemRoot,
+          projectRoot: ALLOWED_ROOT,
+          homeDirectory: os.homedir(),
+          filesystemRoot,
+          directories: entries.slice(0, limit).map((entry) => ({
+            name: entry.name,
+            path: path.join(targetDir, entry.name),
+          })),
+          truncated: entries.length > limit,
         },
         { headers }
       );
@@ -1508,6 +1699,30 @@ Bun.serve({
           const item = toRevert[i];
           const safeTarget = resolveSafeCwd(path.dirname(item.targetPath));
           const resolvedFile = path.join(safeTarget, path.basename(item.targetPath));
+          if (!isPathInsideRoot(ALLOWED_ROOT, resolvedFile)) {
+            return Response.json(
+              { ok: false, error: `Rollback target outside ALLOWED_ROOT: ${resolvedFile}` },
+              { status: 403, headers }
+            );
+          }
+          try {
+            const targetStat = fs.lstatSync(resolvedFile);
+            if (targetStat.isSymbolicLink()) {
+              return Response.json(
+                { ok: false, error: `Refusing to rollback symlink target: ${resolvedFile}` },
+                { status: 403, headers }
+              );
+            }
+            const realTarget = fs.realpathSync(resolvedFile);
+            if (!isPathInsideRoot(ALLOWED_ROOT, realTarget)) {
+              return Response.json(
+                { ok: false, error: `Rollback target resolves outside ALLOWED_ROOT: ${realTarget}` },
+                { status: 403, headers }
+              );
+            }
+          } catch (err: any) {
+            if (err?.code !== "ENOENT") throw err;
+          }
           const relFile = path.relative(ALLOWED_ROOT, resolvedFile);
           const fileSlug = relFile.replace(/[^a-zA-Z0-9._-]/g, "_") || "root-file";
           const bakDir = path.join(ALLOWED_ROOT, ".cls-backups", fileSlug);

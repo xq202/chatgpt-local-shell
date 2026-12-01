@@ -34,10 +34,33 @@ function resolveTargetPath(inputPath: string, mustExist = true): string {
     return real;
   } else {
     const parent = path.dirname(resolved);
+    // Walk up to the nearest existing ancestor and validate it BEFORE creating any directories
+    let existingAncestor = parent;
+    while (!fs.existsSync(existingAncestor)) {
+      const nextAncestor = path.dirname(existingAncestor);
+      if (nextAncestor === existingAncestor) break;
+      existingAncestor = nextAncestor;
+    }
+    const realAncestor = fs.realpathSync(existingAncestor);
+    if (realAncestor !== ALLOWED_ROOT && !realAncestor.startsWith(ALLOWED_ROOT + path.sep)) {
+      throw new Error(`Path outside ALLOWED_ROOT (${ALLOWED_ROOT}): ${resolved}`);
+    }
     fs.mkdirSync(parent, { recursive: true });
     const realParent = fs.realpathSync(parent);
     if (realParent !== ALLOWED_ROOT && !realParent.startsWith(ALLOWED_ROOT + path.sep)) {
       throw new Error(`Path outside ALLOWED_ROOT (${ALLOWED_ROOT}): ${resolved}`);
+    }
+    try {
+      const lst = fs.lstatSync(resolved);
+      if (lst.isSymbolicLink()) {
+        const real = fs.realpathSync(resolved);
+        if (real !== ALLOWED_ROOT && !real.startsWith(ALLOWED_ROOT + path.sep)) {
+          throw new Error(`Path outside ALLOWED_ROOT (${ALLOWED_ROOT}): ${real}`);
+        }
+        return real;
+      }
+    } catch (err: any) {
+      if (err?.code !== "ENOENT") throw err;
     }
     if (fs.existsSync(resolved)) {
       const real = fs.realpathSync(resolved);

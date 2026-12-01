@@ -196,12 +196,15 @@ Runner tự động thêm `scripts/` vào `PATH` khi chạy lệnh, giúp AI đ�
 | `POST` | `/cancel` | Có | Hủy tiến trình đang chạy (`{ executionId }`) |
 ---
 
-## 🛡️ Cơ Chế Bảo Mật
+## 🛡️ Cơ Chế Bảo Mật & Giới Hạn (Security Model & Limitations)
 
-1. **Ranh Giới Thư Mục (Allowed Root)**: Lệnh chỉ được phép chạy bên trong `ALLOWED_ROOT` (mặc định `~/Projects`). Đường dẫn yêu cầu sẽ được resolve qua `fs.realpathSync` để ngăn chặn path traversal attack (`../`).
-2. **Khóa Xác Thực (Bearer Token)**: Lưu trữ tại `~/.chatgpt-local-shell/token` với quyền truy cập `0600`.
-3. **Chống Tấn Công Định Thời**: So khớp token qua `crypto.timingSafeEqual`.
-4. **Phát Hiện Lệnh Độc Hại**: Tự động phát hiện và chặn các mẫu lệnh phá hoại như `rm -rf /`, `mkfs`, fork bombs.
+1. **Ranh Giới Thư Mục (Allowed Root)**: `cwd` của tiến trình shell và toàn bộ thao tác file qua `cls-file` / `/checkpoint/rollback` được kiểm tra qua `fs.realpathSync` và `fs.lstatSync` để nằm trong `ALLOWED_ROOT` (mặc định `~/Projects`), ngăn chặn path traversal (`../`) và symlink escape.
+2. **Khóa Xác Thực (Bearer Token) & Localhost Binding**: Token lưu trữ tại `~/.chatgpt-local-shell/token` (`0600`), so khớp qua `crypto.timingSafeEqual`. Server mặc định chỉ lắng nghe trên `127.0.0.1` và không tiết lộ đường dẫn hệ thống qua endpoint công khai `/health`.
+3. **Phát Hiện Lệnh Độc Hại & TTY Guard**: Chặn các mẫu lệnh phá hoại (`rm -rf /`, `mkfs`, fork bombs) và lệnh tương tác treo `stdin` khi không bật `force: true`.
+4. **Giới Hạn Vận Hành (Không phải OS Sandbox)**:
+   - `ALLOWED_ROOT` là ranh giới kiểm soát ở tầng ứng dụng/CLI, **không phải** container hay chroot ở tầng hệ điều hành. Lệnh shell vẫn chạy dưới quyền user hiện tại và có thể truy cập các tài nguyên hệ thống mà user đó được phép đọc/ghi.
+   - Chế độ `Auto-Edit` cho phép chạy các lệnh build/test (`bun run build`, `npm test`, ...), nghĩa là script cấu hình sẵn trong repository sẽ được thực thi. Chế độ `Full-Auto` cho phép chạy lệnh bất kỳ mà không cần xác nhận thủ công.
+   - **Khuyến nghị**: Không cấu hình `HOST=0.0.0.0` để mở Runner ra mạng công cộng và chỉ bật `Auto-Edit` / `Full-Auto` trên các repository đáng tin cậy.
 
 ---
 

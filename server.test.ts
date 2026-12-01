@@ -1,6 +1,10 @@
 import { describe, expect, test, beforeAll, afterAll } from "bun:test";
 import * as path from "node:path";
 import * as fs from "node:fs";
+import * as os from "node:os";
+
+const TEST_STATE_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "cls-runner-state-"));
+const TEST_PROJECT_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "cls-runner-project-"));
 
 let serverProc: any;
 const PORT = 19899;
@@ -15,6 +19,7 @@ beforeAll(async () => {
       PORT: String(PORT),
       SHELL_RUNNER_TOKEN: TEST_TOKEN,
       ALLOWED_ROOT: process.cwd(),
+      CLS_STATE_DIR: TEST_STATE_DIR,
     },
     stdout: "pipe",
     stderr: "pipe",
@@ -36,16 +41,19 @@ afterAll(() => {
       serverProc.kill("SIGKILL");
     } catch {}
   }
+  fs.rmSync(TEST_STATE_DIR, { recursive: true, force: true });
+  fs.rmSync(TEST_PROJECT_DIR, { recursive: true, force: true });
 });
 
 describe("ChatGPT Local Shell Runner Server", () => {
-  test("GET /health should return status ok and version", async () => {
+  test("GET /health should return status ok and version without exposing allowedRoot", async () => {
     const res = await fetch(`${BASE_URL}/health`);
     expect(res.status).toBe(200);
     const data = await res.json();
     expect(data.ok).toBe(true);
     expect(data.version).toBe("1.6.1");
     expect(data.port).toBe(PORT);
+    expect(data.allowedRoot).toBeUndefined();
   });
 
   test("OPTIONS /exec should allow Gemini origin via CORS", async () => {
@@ -57,12 +65,34 @@ describe("ChatGPT Local Shell Runner Server", () => {
     expect(res.headers.get("Access-Control-Allow-Origin")).toBe("https://gemini.google.com");
   });
 
-  test("GET / should serve the Web Dashboard HTML", async () => {
+  test("GET / should serve dashboard with valid JavaScript and working button handlers", async () => {
     const res = await fetch(`${BASE_URL}/`);
     expect(res.status).toBe(200);
     const text = await res.text();
     expect(text).toContain("ChatGPT Local Shell Runner");
     expect(text).toContain("Interactive Shell Test");
+
+    const scriptMatch = text.match(/<script>([\s\S]*?)<\/script>/);
+    expect(scriptMatch).not.toBeNull();
+    const script = scriptMatch?.[1] || "";
+
+    expect(() => new Bun.Transpiler({ loader: "js" }).transformSync(script)).not.toThrow();
+
+    for (const handler of ["toggleToken", "copyToken", "copyPrompt", "runTestCmd"]) {
+      expect(script).toContain("function " + handler + "(");
+    }
+
+    for (const markup of [
+      'onclick="toggleToken(this)"',
+      'onclick="copyToken()"',
+      'onclick="copyPrompt()"',
+      'onclick="runTestCmd()"',
+    ]) {
+      expect(text).toContain(markup);
+    }
+
+    expect(script).toContain("tick.repeat(3)");
+    expect(script).toContain("escHtml(item.command)");
   });
 
   test("POST /exec without token should return 401 Unauthorized", async () => {
@@ -135,6 +165,125 @@ describe("ChatGPT Local Shell Runner Server", () => {
     expect(data.version).toBe("1.6.1");
     expect(data.platform).toBeDefined();
     expect(Array.isArray(data.subdirs)).toBe(true);
+  });
+
+  test("GET /directories should require Bearer authentication", async () => {
+    const res = await fetch(`${BASE_URL}/directories`);
+    expect(res.status).toBe(401);
+  });
+
+  test("GET /directories should expose project, home and filesystem navigation", async () => {
+    const res = await fetch(`${BASE_URL}/directories`, {
+      headers: { Authorization: `Bearer ${TEST_TOKEN}` },
+    });
+
+    expect(res.status).toBe(200);
+    const data = await res.json();
+    expect(data.ok).toBe(true);
+    expect(data.cwd).toBe(fs.realpathSync(process.cwd()));
+    expect(data.isRoot).toBe(true);
+    expect(data.isFilesystemRoot).toBe(false);
+    expect(data.parent).toBe(path.dirname(data.cwd));
+    expect(data.homeDirectory).toBe(os.homedir());
+    expect(data.filesystemRoot).toBe(path.parse(data.cwd).root);
+    expect(Array.isArray(data.directories)).toBe(true);
+
+    for (const directory of data.directories) {
+      expect(directory.name).toBe(path.basename(directory.path));
+      expect(path.dirname(directory.path)).toBe(data.cwd);
+    }
+  });
+
+  test("GET /directories should browse outside the active project root", async () => {
+    const outsidePath = os.tmpdir();
+    const res = await fetch(
+      `${BASE_URL}/directories?cwd=${encodeURIComponent(outsidePath)}`,
+      { headers: { Authorization: `Bearer ${TEST_TOKEN}` } }
+    );
+
+    expect(res.status).toBe(200);
+    const data = await res.json();
+    expect(data.ok).toBe(true);
+    expect(data.cwd).toBe(fs.realpathSync(outsidePath));
+    expect(data.directories.some((entry: { path: string }) =>
+      entry.path === fs.realpathSync(TEST_PROJECT_DIR)
+    )).toBe(true);
+  });
+
+  test("POST /project-root should require Bearer authentication", async () => {
+    const res = await fetch(`${BASE_URL}/project-root`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ path: TEST_PROJECT_DIR }),
+    });
+    expect(res.status).toBe(401);
+  });
+
+  test("POST /project-root should activate and persist a project outside the initial root", async () => {
+    try {
+      const res = await fetch(`${BASE_URL}/project-root`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${TEST_TOKEN}`,
+        },
+        body: JSON.stringify({ path: TEST_PROJECT_DIR }),
+      });
+
+      expect(res.status).toBe(200);
+      const data = await res.json();
+      expect(data.ok).toBe(true);
+      expect(data.projectRoot).toBe(fs.realpathSync(TEST_PROJECT_DIR));
+
+      const configPath = path.join(TEST_STATE_DIR, "project.json");
+      const saved = JSON.parse(fs.readFileSync(configPath, "utf-8"));
+      expect(saved.projectRoot).toBe(fs.realpathSync(TEST_PROJECT_DIR));
+
+      const infoRes = await fetch(`${BASE_URL}/info`, {
+        headers: { Authorization: `Bearer ${TEST_TOKEN}` },
+      });
+      const infoData = await infoRes.json();
+      expect(infoData.allowedRoot).toBe(fs.realpathSync(TEST_PROJECT_DIR));
+
+      const markerPath = path.join(TEST_PROJECT_DIR, "project-root-check.txt");
+      const execRes = await fetch(`${BASE_URL}/exec`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${TEST_TOKEN}`,
+        },
+        body: JSON.stringify({
+          command: "cls-file write project-root-check.txt <<'EOF'\nproject root active\nEOF",
+          cwd: TEST_PROJECT_DIR,
+        }),
+      });
+
+      expect(execRes.status).toBe(200);
+      expect((await execRes.json()).ok).toBe(true);
+      expect(fs.readFileSync(markerPath, "utf-8")).toBe("project root active\n");
+
+      const blockedRes = await fetch(`${BASE_URL}/exec`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${TEST_TOKEN}`,
+        },
+        body: JSON.stringify({ command: "pwd", cwd: process.cwd() }),
+      });
+
+      expect(blockedRes.status).toBe(400);
+      expect((await blockedRes.json()).error).toContain("allowed root");
+    } finally {
+      const restoreRes = await fetch(`${BASE_URL}/project-root`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${TEST_TOKEN}`,
+        },
+        body: JSON.stringify({ path: process.cwd() }),
+      });
+      expect(restoreRes.status).toBe(200);
+    }
   });
 
   test("POST /cancel should terminate a long-running process", async () => {

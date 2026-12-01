@@ -69,6 +69,97 @@
       display: flex;
       gap: 6px;
     }
+    .cwd-picker {
+      margin-top: 8px;
+      padding: 10px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: #111c30;
+    }
+    .cwd-picker[hidden] {
+      display: none !important;
+    }
+    .cwd-picker-toolbar {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .cwd-current-path {
+      margin-top: 8px;
+      padding: 6px 8px;
+      border-radius: 5px;
+      background: #090d16;
+      color: #93c5fd;
+      font-family: ui-monospace, SFMono-Regular, monospace;
+      font-size: 10px;
+      line-height: 1.5;
+      overflow-wrap: anywhere;
+      user-select: text;
+    }
+    .cwd-search {
+      margin-top: 8px;
+    }
+    .cwd-directory-list {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      max-height: 180px;
+      overflow-y: auto;
+      margin-top: 8px;
+    }
+    .cwd-directory-item {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      width: 100%;
+      padding: 8px;
+      border: 1px solid transparent;
+      border-radius: 5px;
+      background: #1e293b;
+      color: var(--text);
+      text-align: left;
+      font-size: 12px;
+      cursor: pointer;
+    }
+    .cwd-directory-item:hover {
+      border-color: var(--accent);
+      background: #263750;
+    }
+    .cwd-directory-name {
+      flex: 1;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .cwd-directory-empty {
+      padding: 14px 8px;
+      color: var(--text-muted);
+      text-align: center;
+      font-size: 11px;
+    }
+    .cwd-picker-footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-top: 10px;
+      padding-top: 8px;
+      border-top: 1px solid var(--border);
+    }
+    .cwd-picker-footer .mini-btn {
+      min-height: 28px;
+    }
+    .cwd-picker-message {
+      margin-top: 6px;
+      color: var(--text-muted);
+      font-size: 10px;
+      line-height: 1.4;
+    }
+    .mini-btn:disabled {
+      opacity: 0.4;
+      cursor: not-allowed;
+    }
     input[type="text"], input[type="password"], input[type="number"] {
       width: 100%;
       box-sizing: border-box;
@@ -234,7 +325,33 @@
     <label for="cwd">Working Directory (CWD)</label>
     <div class="input-row">
       <input id="cwd" type="text" placeholder="/home/username/Projects" />
-      <button id="autoCwdBtn" class="mini-btn" title="Tự động lấy thư mục cho phép từ Server">Lấy CWD</button>
+      <button id="browseCwdBtn" class="mini-btn" type="button" title="Duyệt và chọn thư mục">📁 Duyệt</button>
+      <button id="autoCwdBtn" class="mini-btn" type="button" title="Trở về thư mục gốc được cấp quyền">Root</button>
+    </div>
+
+    <div id="cwdPicker" class="cwd-picker" hidden>
+      <div class="cwd-picker-toolbar">
+        <button id="cwdRootBtn" class="mini-btn" type="button">📌 Dự án</button>
+        <button id="cwdHomeBtn" class="mini-btn" type="button">⌂ Home</button>
+        <button id="cwdFsRootBtn" class="mini-btn" type="button">💻 Máy tính</button>
+        <button id="cwdUpBtn" class="mini-btn" type="button">↑ Lên</button>
+      </div>
+      <div id="cwdCurrentPath" class="cwd-current-path" title="">Đang tải...</div>
+      <input
+        id="cwdSearch"
+        class="cwd-search"
+        type="text"
+        placeholder="Tìm thư mục trong danh sách..."
+        autocomplete="off"
+      />
+      <div id="cwdDirectoryList" class="cwd-directory-list" role="list">
+        <div class="cwd-directory-empty">Chưa tải danh sách thư mục</div>
+      </div>
+      <div class="cwd-picker-footer">
+        <button id="cwdCloseBtn" class="mini-btn" type="button">Đóng</button>
+        <button id="cwdSelectBtn" class="mini-btn" type="button" style="background:var(--accent); border-color:var(--accent); font-weight:600;">Đặt làm dự án chính</button>
+      </div>
+      <div id="cwdPickerMessage" class="cwd-picker-message" role="status">Duyệt tới thư mục bất kỳ rồi nhấn "Đặt làm dự án chính". Runner sẽ chuyển phạm vi làm việc sang thư mục đó.</div>
     </div>
   </div>
 

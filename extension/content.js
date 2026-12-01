@@ -1022,20 +1022,17 @@ ls -la
       } catch {}
 
       let inserted = false;
-      if (PLATFORM === "chatgpt") {
-        // ProseMirror handles ClipboardEvent("paste") natively without triggering DOMObserver loops
-        try {
-          const data = new DataTransfer();
-          data.setData("text/plain", text);
-          const pasteEvt = new ClipboardEvent("paste", {
-            bubbles: true,
-            cancelable: true,
-            clipboardData: data,
-          });
-          editor.dispatchEvent(pasteEvt);
-          await new Promise((resolve) => setTimeout(resolve, 60));
-          inserted = normalize(readEditor()).includes("[Local Shell Result]");
-        } catch {}
+      if (PLATFORM === "chatgpt" && editor.classList.contains("ProseMirror")) {
+        // Populate ProseMirror paragraphs directly so ChatGPT never converts long pastes into a .txt attachment
+        editor.innerHTML = "";
+        for (const line of text.split("\n")) {
+          const p = document.createElement("p");
+          if (line) p.textContent = line;
+          else p.appendChild(document.createElement("br"));
+          editor.appendChild(p);
+        }
+        editor.dispatchEvent(new Event("input", { bubbles: true }));
+        inserted = normalize(readEditor()).includes("[Local Shell Result]");
       }
 
       if (!inserted) {
@@ -1044,7 +1041,7 @@ ls -la
         } catch {}
       }
 
-      if (!inserted || !normalize(readEditor()).includes("[Local Shell Result]")) {
+      if (PLATFORM !== "chatgpt" && (!inserted || !normalize(readEditor()).includes("[Local Shell Result]"))) {
         try {
           const data = new DataTransfer();
           data.setData("text/plain", text);
@@ -2364,8 +2361,14 @@ ls -la
       const baseUrl = (config.serverUrl || DEFAULT_CONFIG.serverUrl).replace(/\/$/, "");
       const res = await bgFetch(`${baseUrl}/health`);
       isOnline = Boolean(res.ok && res.data?.ok);
-      if (isOnline && res.data?.allowedRoot) {
-        serverAllowedRoot = res.data.allowedRoot;
+      if (isOnline && config.token) {
+        const infoRes = await bgFetch(`${baseUrl}/info`, {
+          method: "GET",
+          headers: { Authorization: `Bearer ${config.token}` },
+        });
+        if (infoRes.ok && infoRes.data?.allowedRoot) {
+          serverAllowedRoot = infoRes.data.allowedRoot;
+        }
       }
     } catch {
       isOnline = false;
@@ -2703,13 +2706,6 @@ ls -la
 
       try {
         const baseUrl = (config.serverUrl || DEFAULT_CONFIG.serverUrl).replace(/\/$/, "");
-        const healthRes = await bgFetch(`${baseUrl}/health`);
-        if (healthRes.ok && healthRes.data?.allowedRoot) {
-          serverAllowedRoot = healthRes.data.allowedRoot;
-          serverRootLabel.textContent = `Server Allowed Root: ${serverAllowedRoot}`;
-          if (!cwdInput.value) cwdInput.value = serverAllowedRoot;
-          updatePillUI();
-        }
         if (config.token) {
           const infoRes = await bgFetch(`${baseUrl}/info`, {
             method: "GET",
@@ -2717,6 +2713,10 @@ ls -la
           });
           const subdirs = Array.isArray(infoRes.data?.subdirs) ? infoRes.data.subdirs : [];
           if (infoRes.ok && infoRes.data?.allowedRoot) {
+            serverAllowedRoot = infoRes.data.allowedRoot;
+            serverRootLabel.textContent = `Server Allowed Root: ${serverAllowedRoot}`;
+            if (!cwdInput.value) cwdInput.value = serverAllowedRoot;
+            updatePillUI();
             subdirSelect.innerHTML = "";
             const rootOpt = document.createElement("option");
             rootOpt.value = infoRes.data.allowedRoot;
