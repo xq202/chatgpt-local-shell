@@ -588,8 +588,11 @@ ls -la
             : [
                 'button[data-testid="stop-button"]',
                 'button[data-testid="stop-generating-button"]',
+                'button[aria-label="Stop" i]',
                 'button[aria-label="Stop generating" i]',
                 'button[aria-label="Stop streaming" i]',
+                'button[aria-label*="Dừng" i]',
+                '[data-message-author-role="assistant"] .result-streaming',
               ];
 
     const isVisible = (element) => {
@@ -608,6 +611,24 @@ ls -la
       const latest = responses[responses.length - 1];
       if (latest && latest.getAttribute("aria-busy") === "true" && isVisible(latest)) {
         return true;
+      }
+    } else if (PLATFORM === "chatgpt") {
+      const chatEditor = [...document.querySelectorAll('#prompt-textarea, div[contenteditable="true"][role="textbox"], textarea')].find(isVisible);
+      const form = chatEditor?.closest?.("form") || document.querySelector("main form");
+      if (form) {
+        const stopBtn = [...form.querySelectorAll("button")].find((btn) => {
+          if (!isVisible(btn) || btn.disabled) return false;
+          const testId = (btn.getAttribute("data-testid") || "").toLowerCase();
+          const label = (btn.getAttribute("aria-label") || "").toLowerCase();
+          return (
+            testId.includes("stop") ||
+            label === "stop" ||
+            label.includes("stop generating") ||
+            label.includes("stop streaming") ||
+            label.includes("dừng")
+          );
+        });
+        if (stopBtn) return true;
       }
     } else if (PLATFORM === "deepseek" || PLATFORM === "qwen" || PLATFORM === "copilot") {
       const editorSel = PLATFORM === "deepseek"
@@ -1001,9 +1022,27 @@ ls -la
       } catch {}
 
       let inserted = false;
-      try {
-        inserted = document.execCommand("insertText", false, text);
-      } catch {}
+      if (PLATFORM === "chatgpt") {
+        // ProseMirror handles ClipboardEvent("paste") natively without triggering DOMObserver loops
+        try {
+          const data = new DataTransfer();
+          data.setData("text/plain", text);
+          const pasteEvt = new ClipboardEvent("paste", {
+            bubbles: true,
+            cancelable: true,
+            clipboardData: data,
+          });
+          editor.dispatchEvent(pasteEvt);
+          await new Promise((resolve) => setTimeout(resolve, 60));
+          inserted = normalize(readEditor()).includes("[Local Shell Result]");
+        } catch {}
+      }
+
+      if (!inserted) {
+        try {
+          inserted = document.execCommand("insertText", false, text);
+        } catch {}
+      }
 
       if (!inserted || !normalize(readEditor()).includes("[Local Shell Result]")) {
         try {
@@ -1014,11 +1053,15 @@ ls -la
             cancelable: true,
             clipboardData: data,
           }));
+          await new Promise((resolve) => setTimeout(resolve, 60));
         } catch {}
       }
 
       if (!normalize(readEditor()).includes("[Local Shell Result]")) {
-        if (PLATFORM === "gemini" && editor.classList.contains("ql-editor")) {
+        if (
+          (PLATFORM === "gemini" && editor.classList.contains("ql-editor")) ||
+          (PLATFORM === "chatgpt" && editor.classList.contains("ProseMirror"))
+        ) {
           editor.innerHTML = "";
           for (const line of text.split("\n")) {
             const p = document.createElement("p");
@@ -1026,21 +1069,16 @@ ls -la
             else p.appendChild(document.createElement("br"));
             editor.appendChild(p);
           }
+          editor.dispatchEvent(new Event("input", { bubbles: true }));
         } else {
           editor.innerText = text;
+          editor.dispatchEvent(new InputEvent("input", {
+            bubbles: true,
+            inputType: "insertText",
+            data: text,
+          }));
+          editor.dispatchEvent(new Event("change", { bubbles: true }));
         }
-        editor.dispatchEvent(new InputEvent("beforeinput", {
-          bubbles: true,
-          cancelable: true,
-          inputType: "insertText",
-          data: text,
-        }));
-        editor.dispatchEvent(new InputEvent("input", {
-          bubbles: true,
-          inputType: "insertText",
-          data: text,
-        }));
-        editor.dispatchEvent(new Event("change", { bubbles: true }));
       } else if (PLATFORM === "gemini" || PLATFORM === "qwen") {
         // Ensure framework change detection notices the updated content
         editor.dispatchEvent(new Event("input", { bubbles: true }));
@@ -1253,8 +1291,30 @@ ls -la
     };
   }
 
+  function getCodeBlockHost(preEl) {
+    if (!preEl) return null;
+    if (PLATFORM === "chatgpt") {
+      // Attach outside ChatGPT's inner React/CodeMirror code wrapper to avoid React reconciliation crashes
+      const outerCard = preEl.closest(".contain-inline-size, [class*='contain-inline-size']");
+      if (outerCard && outerCard.parentElement) return outerCard;
+      const markdownParent = preEl.closest(".markdown, .prose");
+      if (markdownParent) {
+        let cur = preEl;
+        while (cur.parentElement && cur.parentElement !== markdownParent) {
+          cur = cur.parentElement;
+        }
+        if (cur && cur.parentElement === markdownParent) return cur;
+      }
+    }
+    return preEl;
+  }
+
   function getOrCreateOutputElements(preEl) {
-    let wrapper = preEl.parentElement?.querySelector(".cls-output-wrapper[data-for-pre='1']");
+    const hostEl = getCodeBlockHost(preEl) || preEl;
+    let wrapper =
+      hostEl.nextElementSibling?.classList?.contains("cls-output-wrapper")
+        ? hostEl.nextElementSibling
+        : hostEl.parentElement?.querySelector(":scope > .cls-output-wrapper[data-for-pre='1']");
     if (!wrapper) {
       wrapper = document.createElement("div");
       wrapper.className = "cls-output-wrapper";
@@ -1300,7 +1360,7 @@ ls -la
 
       wrapper.appendChild(header);
       wrapper.appendChild(preText);
-      preEl.insertAdjacentElement("afterend", wrapper);
+      hostEl.insertAdjacentElement("afterend", wrapper);
     }
 
     return {
@@ -1626,7 +1686,8 @@ ls -la
     right.appendChild(btn);
     bar.appendChild(left);
     bar.appendChild(right);
-    preEl.insertAdjacentElement("beforebegin", bar);
+    const hostEl = getCodeBlockHost(preEl) || preEl;
+    hostEl.insertAdjacentElement("beforebegin", bar);
   }
 
   function getAssistantMessages() {
@@ -1994,8 +2055,11 @@ ls -la
 
       const preEl = shellBlocks[0];
       const codeEl = getCodeElement(preEl);
+      const hostEl = getCodeBlockHost(preEl) || preEl;
       const barBtn =
+        hostEl.previousElementSibling?.querySelector(".cls-run-btn") ||
         preEl.previousElementSibling?.querySelector(".cls-run-btn") ||
+        hostEl.parentElement?.querySelector(":scope > .cls-bar .cls-run-btn") ||
         preEl.parentElement?.querySelector(":scope > .cls-bar .cls-run-btn");
 
       if (!codeEl || !(codeEl.textContent || "").trim() || !barBtn || barBtn.disabled) {
@@ -2228,9 +2292,7 @@ ls -la
     if (!nodes.length) {
       const mainRoot = document.querySelector("main") || document.querySelector('[role="main"]');
       if (mainRoot) {
-        const clone = mainRoot.cloneNode(true);
-        clone.querySelectorAll("form, nav, aside, header, footer, #cls-floating-pill, .cls-code-header").forEach((el) => el.remove());
-        return (clone.innerText || clone.textContent || "").trim().length;
+        return (mainRoot.textContent || "").trim().length;
       }
       return 0;
     }
@@ -2795,15 +2857,15 @@ ls -la
         refreshConversationContextStats(0, true);
       }
       if (timer) clearTimeout(timer);
+      const debounceMs = PLATFORM === "chatgpt" && isPlatformStreaming() ? 750 : 350;
       timer = setTimeout(() => {
         refreshConversationContextStats();
         scanAndMaybeAutoRun(false);
-      }, 350);
+      }, debounceMs);
     });
     observer.observe(document.body, {
       childList: true,
       subtree: true,
-      characterData: true,
     });
   }
 
