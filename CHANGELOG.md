@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+_(no unreleased changes yet)_
+
+## [1.6.2] - 2026-12-01
+
 ### Security
 - **`cls-file` path boundary enforcement**: Walk up to the nearest existing ancestor and verify `fs.realpathSync` against `ALLOWED_ROOT` before creating parent directories (`fs.mkdirSync`), plus `lstatSync` symlink checks on target paths.
 - **`/checkpoint/rollback` symlink guard**: Validate that rollback targets do not resolve outside `ALLOWED_ROOT` and refuse symlink targets (`fs.lstatSync().isSymbolicLink()`).
@@ -100,7 +104,8 @@ HTTP server, enabling agentic terminal workflows with strict guardrails.
 ### Tests
 - 19 integration tests covering auth, CORS, session persistence, `cls-file` operations, post-edit diagnostics, output truncation, turn checkpoint/rollback, and Context Manager endpoints.
 
-[Unreleased]: https://github.com/xq202/chatgpt-local-shell/compare/v1.6.1...HEAD
+[Unreleased]: https://github.com/xq202/chatgpt-local-shell/compare/v1.6.2...HEAD
+[1.6.2]: https://github.com/xq202/chatgpt-local-shell/compare/v1.6.1...v1.6.2
 [1.6.1]: https://github.com/xq202/chatgpt-local-shell/compare/v1.6.0...v1.6.1
 [1.6.0]: https://github.com/xq202/chatgpt-local-shell/compare/v1.5.0...v1.6.0
 [1.5.0]: https://github.com/xq202/chatgpt-local-shell/compare/v1.4.0...v1.5.0

@@ -1,4 +1,4 @@
-# ⚡ ChatGPT + Gemini + DeepSeek + Qwen + Copilot Local Shell (Codex Bridge) v1.6.1
+# ⚡ ChatGPT + Gemini + DeepSeek + Qwen + Copilot Local Shell (Codex Bridge) v1.6.2
 
 > Cầu nối an toàn và hiệu năng cao cho phép **ChatGPT, Google Gemini, DeepSeek, Qwen Chat và Microsoft Copilot Web** thực thi các lệnh bash/shell trực tiếp trên máy tính của bạn (tương tự OpenAI Codex / Claude Computer Use), đồng thời tự động nhận diện và gửi lại kết quả terminal cho AI tiếp tục công việc.
 
@@ -96,7 +96,7 @@ start.bat stop       :: Dừng server
 Server sẽ in ra thông tin:
 ```text
 ======================================================
-🚀 [chatgpt-local-shell v1.6.1] Runner started!
+🚀 [chatgpt-local-shell v1.6.2] Runner started!
 🌐 Dashboard:    http://127.0.0.1:19888
 📂 Allowed Root: /home/username/Projects
 🔑 Auth Token:   fef03a72472020dd841a4093de4e2928c1cc013c9c0de700
