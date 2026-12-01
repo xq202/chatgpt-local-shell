@@ -11,6 +11,13 @@ _(no unreleased changes yet)_
 
 ## [1.6.2] - 2026-12-01
 
+### Performance
+- **Offscreen turn virtualization & auto-collapse**: Applied `content-visibility: auto` (`.cls-offscreen-turn`) to conversation turns older than the latest 4 messages and automatically collapsed older `.cls-output-wrapper` blocks to eliminate layout/paint lag in long threads.
+- **Incremental DOM scan & linear `Ctx` calculation**: Restricted `scanAndMaybeAutoRun` updates to unattached code blocks (`:not([data-cls-attached="1"])`), refactored `getConversationChars()` to linear $O(n)$ traversal, and throttled context stats refreshes to 2.5s.
+
+### Fixed
+- **Prevent duplicate `[Local Shell Result]` submissions**: Added single-click/single-Enter submission locks (`sendClicked` / `enterSubmitted`) and 60-second `executionId` deduplication in `insertTextAndSend` so slow UI responses never re-submit the same output.
+
 ### Security
 - **`cls-file` path boundary enforcement**: Walk up to the nearest existing ancestor and verify `fs.realpathSync` against `ALLOWED_ROOT` before creating parent directories (`fs.mkdirSync`), plus `lstatSync` symlink checks on target paths.
 - **`/checkpoint/rollback` symlink guard**: Validate that rollback targets do not resolve outside `ALLOWED_ROOT` and refuse symlink targets (`fs.lstatSync().isSymbolicLink()`).
