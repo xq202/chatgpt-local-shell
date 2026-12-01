@@ -7,7 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-_(no unreleased changes yet)_
+### Added
+- **Collapsible floating pill (`#cls-floating-pill`)**: Added a collapse/expand toggle button (`▾` / `▸`) to minimize the floating toolbar into a compact status badge (`pillDot` + expand button) so it does not obstruct chat content, persisting `pillCollapsed` state in `chrome.storage.local` and clamping right-edge coordinates when expanded.
+
+### Performance
+- **DOM pruning for older conversation turns**: Replaced older offscreen turns beyond the recent window with lightweight `.cls-pruned-placeholder` bars featuring a one-click restore button (`Mở lại`), while narrowing incremental code-block scans to the final 2 turns.
 
 ## [1.6.2] - 2026-12-01
 

@@ -159,8 +159,47 @@
 }
 
 .cls-offscreen-turn {
+  display: block !important;
   content-visibility: auto;
   contain-intrinsic-size: auto 260px;
+  contain: layout style paint;
+}
+
+.cls-pruned-placeholder {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 6px 0;
+  padding: 6px 12px;
+  border-radius: 8px;
+  border: 1px dashed rgba(148, 163, 184, 0.35);
+  background: rgba(15, 23, 42, 0.55);
+  color: #94a3b8;
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.cls-pruned-placeholder-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cls-pruned-restore-btn {
+  flex-shrink: 0;
+  padding: 2px 9px;
+  border-radius: 6px;
+  border: 1px solid rgba(96, 165, 250, 0.45);
+  background: rgba(30, 58, 138, 0.45);
+  color: #bfdbfe;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.cls-pruned-restore-btn:hover {
+  background: rgba(37, 99, 235, 0.65);
+  color: #ffffff;
 }
 
 .cls-floating {
@@ -186,6 +225,32 @@
 
 .cls-floating:active {
   cursor: grabbing;
+}
+
+.cls-floating.collapsed {
+  padding: 6px 10px;
+  gap: 6px;
+}
+
+.cls-floating.collapsed > *:not(.cls-dot):not(.cls-pill-toggle-btn) {
+  display: none !important;
+}
+
+.cls-pill-toggle-btn {
+  padding: 2px 7px;
+  border-radius: 9999px;
+  border: 1px solid #475569;
+  background: #1e293b;
+  color: #cbd5e1;
+  font-size: 11px;
+  line-height: 1.2;
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s;
+}
+
+.cls-pill-toggle-btn:hover {
+  background: #334155;
+  color: #ffffff;
 }
 
 .cls-dot {

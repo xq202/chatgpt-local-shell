@@ -35,6 +35,7 @@
     contextLevel: "balanced",
     outputMode: "standard",
     pillPosition: null,
+    pillCollapsed: false,
   };
 
   const SYSTEM_PROMPT = `Bạn đang kết nối với máy thật của tôi qua **Local Shell Bridge**.
@@ -2139,32 +2140,103 @@ ls -la
   }
 
   let lastVirtualizedTurnCount = 0;
+  const prunedTurnFragments = new WeakMap();
+
+  function getConversationTurnElements() {
+    let raw = [];
+    if (PLATFORM === "gemini") {
+      raw = [...document.querySelectorAll(".conversation-container")];
+      if (!raw.length) {
+        raw = [...document.querySelectorAll("user-query, model-response")];
+      }
+    } else if (PLATFORM === "deepseek") {
+      raw = [...document.querySelectorAll(".ds-message")];
+    } else if (PLATFORM === "qwen") {
+      raw = [...document.querySelectorAll('[data-message-author-role], [class*="message-item"], [class*="chat-message"]')];
+    } else if (PLATFORM === "copilot") {
+      raw = [...document.querySelectorAll('[data-testid="user-message"], [data-testid="copilot-message-reply-div"], [data-testid="copilot-message-div"]')];
+    } else {
+      raw = [...document.querySelectorAll('[data-thread-find-target="conversation"] [data-message-author-role], [data-turn-key]')];
+    }
+
+    const filtered = raw.filter((el) => !el.closest("#cls-floating-pill, .cls-root-popover"));
+    const topLevel = [];
+    let prev = null;
+    for (const el of filtered) {
+      if (prev && prev.contains(el)) continue;
+      prev = el;
+      topLevel.push(el);
+    }
+    return topLevel;
+  }
+
+  function restorePrunedTurn(turnEl) {
+    const savedFrag = prunedTurnFragments.get(turnEl);
+    if (!savedFrag) return;
+    prunedTurnFragments.delete(turnEl);
+    turnEl.dataset.clsUserPinned = "1";
+    delete turnEl.dataset.clsPruned;
+    delete turnEl.dataset.clsPrunedChars;
+    turnEl.replaceChildren(savedFrag);
+    turnEl.classList.remove("cls-offscreen-turn");
+  }
+
+  function pruneOldTurn(turnEl, turnIndex) {
+    if (turnEl.dataset.clsPruned === "1" || turnEl.dataset.clsUserPinned === "1") return;
+    const rawText = (turnEl.textContent || "").trim();
+    const charCount = rawText.length;
+    if (charCount < 120) return;
+
+    const preview = rawText.replace(/\s+/g, " ").slice(0, 72);
+    const frag = document.createDocumentFragment();
+    while (turnEl.firstChild) {
+      frag.appendChild(turnEl.firstChild);
+    }
+    prunedTurnFragments.set(turnEl, frag);
+    turnEl.dataset.clsPruned = "1";
+    turnEl.dataset.clsPrunedChars = String(charCount);
+
+    const bar = document.createElement("div");
+    bar.className = "cls-pruned-placeholder";
+
+    const label = document.createElement("span");
+    label.className = "cls-pruned-placeholder-label";
+    label.textContent = `📦 Turn #${turnIndex + 1} đã thu gọn giảm tải (~${charCount.toLocaleString()} ký tự): ${preview}${rawText.length > 72 ? "…" : ""}`;
+
+    const restoreBtn = document.createElement("button");
+    restoreBtn.type = "button";
+    restoreBtn.className = "cls-pruned-restore-btn";
+    restoreBtn.textContent = "Mở lại";
+    restoreBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      restorePrunedTurn(turnEl);
+    });
+
+    bar.appendChild(label);
+    bar.appendChild(restoreBtn);
+    turnEl.appendChild(bar);
+  }
 
   function optimizeLongConversationDom() {
-    const turnSelectors =
-      PLATFORM === "gemini"
-        ? "user-query, model-response"
-        : PLATFORM === "deepseek"
-          ? ".ds-message"
-          : PLATFORM === "qwen"
-            ? '[data-message-author-role], [class*="message-item"], [class*="chat-message"]'
-            : PLATFORM === "copilot"
-              ? '[data-testid="user-message"], [data-testid="copilot-message-reply-div"], [data-testid="copilot-message-div"]'
-              : '[data-thread-find-target="conversation"] [data-message-author-role], [data-turn-key]';
-
-    const turns = [...document.querySelectorAll(turnSelectors)].filter(
-      (el) => !el.closest("#cls-floating-pill, .cls-root-popover")
-    );
+    const turns = getConversationTurnElements();
+    const streaming = isPlatformStreaming();
 
     if (turns.length !== lastVirtualizedTurnCount) {
       lastVirtualizedTurnCount = turns.length;
-      const keepVisibleTail = 4;
-      const cutoff = Math.max(0, turns.length - keepVisibleTail);
+      const keepFullTail = PLATFORM === "gemini" ? 4 : 6;
+      const keepOffscreenTail = PLATFORM === "gemini" ? 8 : 12;
+      const offscreenCutoff = Math.max(0, turns.length - keepFullTail);
+      const pruneCutoff = Math.max(0, turns.length - keepOffscreenTail);
+
       for (let i = 0; i < turns.length; i++) {
-        if (i < cutoff) {
-          turns[i].classList.add("cls-offscreen-turn");
+        const turnEl = turns[i];
+        if (i < pruneCutoff && !streaming) {
+          turnEl.classList.add("cls-offscreen-turn");
+          pruneOldTurn(turnEl, i);
+        } else if (i < offscreenCutoff) {
+          turnEl.classList.add("cls-offscreen-turn");
         } else {
-          turns[i].classList.remove("cls-offscreen-turn");
+          turnEl.classList.remove("cls-offscreen-turn");
         }
       }
     }
@@ -2176,7 +2248,7 @@ ls -la
         if (wrapper.dataset.clsAutoCollapsed === "1") continue;
         wrapper.dataset.clsAutoCollapsed = "1";
         const pre = wrapper.querySelector(".cls-output");
-        const toggleBtn = wrapper.querySelector(".cls-tool-btn");
+        const toggleBtn = wrapper.querySelector(".cls-output-tools .cls-tool-btn:last-child");
         if (pre && !pre.classList.contains("collapsed")) {
           pre.classList.add("collapsed");
           if (toggleBtn && (toggleBtn.textContent === "Thu gọn" || toggleBtn.textContent === "Collapse")) {
@@ -2191,15 +2263,25 @@ ls -la
     const selector = isInitialScan
       ? '[data-code-block-source="true"], .scriptor-component-code-block, .scriptor-codeblock-virtualized, pre:not(.cls-output), .cm-editor, .monaco-editor'
       : '[data-code-block-source="true"]:not([data-cls-attached="1"]), .scriptor-component-code-block:not([data-cls-attached="1"]), .scriptor-codeblock-virtualized:not([data-cls-attached="1"]), pre:not(.cls-output):not([data-cls-attached="1"]), .cm-editor:not([data-cls-attached="1"]), .monaco-editor:not([data-cls-attached="1"])';
-    const pres = document.querySelectorAll(selector);
 
-    for (const preEl of pres) {
-      if (
-        preEl.classList.contains("cls-output") ||
-        preEl.closest(".cls-output, .cls-bar, #cls-floating-pill, .cls-output-wrapper")
-      )
-        continue;
-      attachToPre(preEl, isInitialScan);
+    let scanRoots = [document];
+    if (!isInitialScan) {
+      const turns = getConversationTurnElements();
+      if (turns.length > 2) {
+        scanRoots = turns.slice(-2);
+      }
+    }
+
+    for (const root of scanRoots) {
+      const pres = root.querySelectorAll(selector);
+      for (const preEl of pres) {
+        if (
+          preEl.classList.contains("cls-output") ||
+          preEl.closest(".cls-output, .cls-bar, #cls-floating-pill, .cls-output-wrapper")
+        )
+          continue;
+        attachToPre(preEl, isInitialScan);
+      }
     }
 
     optimizeLongConversationDom();
@@ -2376,6 +2458,11 @@ ls -la
     for (const node of nodes) {
       if (prevTop && prevTop.contains(node)) continue;
       prevTop = node;
+      const prunedHost = node.dataset?.clsPruned === "1" ? node : node.closest?.('[data-cls-pruned="1"]');
+      if (prunedHost && prunedHost.dataset?.clsPrunedChars) {
+        total += Number(prunedHost.dataset.clsPrunedChars) || 0;
+        continue;
+      }
       total += (node.textContent || "").length;
     }
     return total;
@@ -2872,6 +2959,37 @@ ls -la
       }
     });
 
+    const togglePillBtn = document.createElement("button");
+    togglePillBtn.type = "button";
+    togglePillBtn.className = "cls-pill-toggle-btn";
+
+    function applyPillCollapsedState(collapsed) {
+      config.pillCollapsed = Boolean(collapsed);
+      pill.classList.toggle("collapsed", config.pillCollapsed);
+      togglePillBtn.textContent = config.pillCollapsed ? "▸" : "▾";
+      togglePillBtn.title = config.pillCollapsed
+        ? "Mở rộng thanh công cụ Local Shell"
+        : "Thu gọn thanh công cụ Local Shell";
+      if (config.pillCollapsed) {
+        rootPopoverEl.classList.remove("open");
+        handoverPopoverEl.classList.remove("open");
+      } else if (pill.style.left && pill.style.left !== "auto") {
+        requestAnimationFrame(() => {
+          const rect = pill.getBoundingClientRect();
+          if (rect.right > window.innerWidth - 10) {
+            const clampedLeft = Math.max(10, window.innerWidth - rect.width - 10);
+            pill.style.left = `${clampedLeft}px`;
+          }
+        });
+      }
+    }
+
+    togglePillBtn.addEventListener("click", () => {
+      const nextState = !config.pillCollapsed;
+      applyPillCollapsedState(nextState);
+      chrome.storage.local.set({ pillCollapsed: nextState });
+    });
+
     pill.appendChild(pillDot);
     pill.appendChild(label);
     pill.appendChild(autoStatusEl);
@@ -2884,6 +3002,8 @@ ls -la
     pill.appendChild(handoverBtn);
     pill.appendChild(copyBtn);
     pill.appendChild(dashBtn);
+    pill.appendChild(togglePillBtn);
+    applyPillCollapsedState(config.pillCollapsed);
     document.body.appendChild(pill);
 
     if (
@@ -2915,7 +3035,7 @@ ls -la
     let timer = null;
     const isExtensionOwnNode = (node) => {
       const el = node?.nodeType === Node.ELEMENT_NODE ? node : node?.parentElement;
-      return Boolean(el?.closest?.("#cls-floating-pill, .cls-bar, .cls-output-wrapper, .cls-root-popover"));
+      return Boolean(el?.closest?.("#cls-floating-pill, .cls-bar, .cls-output-wrapper, .cls-root-popover, .cls-pruned-placeholder"));
     };
 
     const observer = new MutationObserver((mutations) => {
@@ -2925,6 +3045,7 @@ ls -la
       }
       if (pathChanged) {
         lastPathname = location.pathname;
+        lastVirtualizedTurnCount = 0;
         lastLocalActivityChars = 0;
         consecutiveAutoRuns = 0;
         knownAssistantMessages = new WeakSet();
@@ -2935,7 +3056,7 @@ ls -la
         refreshConversationContextStats(0, true);
       }
       if (timer) clearTimeout(timer);
-      const debounceMs = PLATFORM === "chatgpt" && isPlatformStreaming() ? 750 : 350;
+      const debounceMs = isPlatformStreaming() ? 800 : 350;
       timer = setTimeout(() => {
         refreshConversationContextStats();
         scanAndMaybeAutoRun(false);
