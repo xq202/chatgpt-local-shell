@@ -7,7 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-_(no unreleased changes yet)_
+### Security
+- **`cls-file` path boundary enforcement**: Walk up to the nearest existing ancestor and verify `fs.realpathSync` against `ALLOWED_ROOT` before creating parent directories (`fs.mkdirSync`), plus `lstatSync` symlink checks on target paths.
+- **`/checkpoint/rollback` symlink guard**: Validate that rollback targets do not resolve outside `ALLOWED_ROOT` and refuse symlink targets (`fs.lstatSync().isSymbolicLink()`).
+- **Hide host path on public `/health`**: Removed `allowedRoot` from the unauthenticated `GET /health` response; updated `extension/content.js` to read `allowedRoot` from the Bearer-authenticated `GET /info` endpoint.
+- **Documentation & tests**: Documented `Security Model & Limitations` in `README.md` and added regression tests in `server.test.ts`.
 
 ## [1.6.1] - 2026-11-30
 
