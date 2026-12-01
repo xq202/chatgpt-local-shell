@@ -92,6 +92,7 @@ ls -la
   let lastAutoStatus = "";
   let pendingSessionReset = false;
   let checkpointState = { turnCount: 0, fileCount: 0, latestTurn: null };
+  const sentResultTimestamps = new Map();
 
   const STEP_BUDGET_PRESETS = [5, 10, 20, 50];
   const PERMISSION_MODES = [
@@ -896,7 +897,25 @@ ls -la
     return "";
   }
 
-  async function insertTextAndSend(text) {
+  async function insertTextAndSend(text, dedupeKey = "") {
+    if (dedupeKey) {
+      const now = Date.now();
+      for (const [key, ts] of sentResultTimestamps.entries()) {
+        if (now - ts > 60_000) sentResultTimestamps.delete(key);
+      }
+      if (sentResultTimestamps.has(dedupeKey)) {
+        return {
+          ok: true,
+          sent: true,
+          reason: "Kết quả này đã được gửi trước đó; bỏ qua gửi lặp.",
+        };
+      }
+    }
+
+    const markSent = () => {
+      if (dedupeKey) sentResultTimestamps.set(dedupeKey, Date.now());
+    };
+
     const isVisible = (element) => {
       const rect = element.getBoundingClientRect();
       const style = getComputedStyle(element);
@@ -1242,10 +1261,14 @@ ls -la
     const isMessageSubmitted = () =>
       !editor.isConnected || !normalize(readEditor()) || isPlatformStreaming();
 
+    let sendClicked = false;
+    let enterSubmitted = false;
+
     for (let attempt = 0; attempt < 20; attempt++) {
       await new Promise((resolve) => setTimeout(resolve, 200));
 
-      if (!editor.isConnected || !normalize(readEditor())) {
+      if (isMessageSubmitted()) {
+        markSent();
         return { ok: true, sent: true, reason: "Tin nhắn đã được gửi." };
       }
 
@@ -1257,25 +1280,27 @@ ls -la
         };
       }
 
-      const sendButton = findSendButton();
-      if (sendButton) {
-        sendButton.click();
+      if (!sendClicked) {
+        const sendButton = findSendButton();
+        if (sendButton) {
+          sendClicked = true;
+          sendButton.click();
+          await new Promise((resolve) => setTimeout(resolve, 500));
+
+          if (isMessageSubmitted()) {
+            markSent();
+            return { ok: true, sent: true, reason: "Đã gửi qua nút Send." };
+          }
+          continue;
+        }
+      }
+
+      if (!enterSubmitted && (sendClicked || attempt >= 2)) {
+        enterSubmitted = true;
+        submitWithEnter();
         await new Promise((resolve) => setTimeout(resolve, 450));
-
         if (isMessageSubmitted()) {
-          return { ok: true, sent: true, reason: "Đã gửi qua nút Send." };
-        }
-
-        // Fallback keyboard submission; do not click Send a second time.
-        submitWithEnter();
-        await new Promise((resolve) => setTimeout(resolve, 350));
-        if (isMessageSubmitted()) {
-          return { ok: true, sent: true, reason: "Đã gửi bằng phím Enter." };
-        }
-      } else if (attempt >= 2) {
-        submitWithEnter();
-        await new Promise((resolve) => setTimeout(resolve, 350));
-        if (isMessageSubmitted()) {
+          markSent();
           return { ok: true, sent: true, reason: "Đã gửi bằng phím Enter." };
         }
       }
@@ -1572,7 +1597,7 @@ ls -la
       updateContextStats(command.length + replyText.length);
 
       if (source === "auto" && config.stopOnError && data.exitCode !== 0 && isAutoModeActive()) {
-        await insertTextAndSend(replyText);
+        await insertTextAndSend(replyText, executionId);
         await chrome.storage.local.set(modeToLegacyFlags("off"));
         headerInfo.textContent += ` · Auto paused (exit ${data.exitCode})`;
         setAutoStatus("Paused (Exit≠0)", `Đã tạm dừng Auto-run vì exit_code=${data.exitCode}.`);
@@ -1580,7 +1605,7 @@ ls -la
       }
 
       refreshCheckpointStatus();
-      const forwardResult = await insertTextAndSend(replyText);
+      const forwardResult = await insertTextAndSend(replyText, executionId);
       if (!forwardResult.ok) {
         headerInfo.textContent += ` · Forward failed (${forwardResult.reason})`;
         setAutoStatus("Forward failed", forwardResult.reason);
