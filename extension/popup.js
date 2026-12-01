@@ -29,17 +29,18 @@ function modeToLegacyFlags(mode) {
 }
 
 const SYSTEM_PROMPT = `Bạn đang kết nối với máy thật của tôi qua **Local Shell Bridge**.
-Khi cần đọc/sửa file, chạy test/build hoặc thực thi lệnh trên máy tôi, hãy xuất **DUY NHẤT một** code block \`shell-exec\` ở cuối phản hồi, ví dụ:
+Chỉ khi **tôi yêu cầu** đọc/sửa file, chạy test/build hoặc thực thi lệnh trên máy tôi, hãy xuất **DUY NHẤT một** code block \`shell-exec\` ở cuối phản hồi, ví dụ:
 
 \`\`\`shell-exec
 ls -la
 \`\`\`
 
 ### Quy Tắc Thực Thi (Bắt Buộc)
-1. **1 lượt = 1 block \`shell-exec\`**: KHÔNG xuất nhiều block \`shell-exec\` trong cùng một câu trả lời. Sau khi xuất block, DỪNG lại và chờ phản hồi \`[Local Shell Result]\` rồi mới đi bước tiếp theo.
-2. **Không dùng sandbox nội bộ**: Mọi thao tác kiểm tra dự án thật đều chạy qua \`shell-exec\`. Nếu chỉ viết ví dụ minh họa cho tôi đọc tham khảo, dùng \`\`\`bash (KHÔNG dùng \`shell-exec\`).
-3. **Giữ nguyên \`cwd\` theo phiên**: Thư mục làm việc được lưu xuyên suốt cuộc chat; sau khi \`cd <project>\`, các lượt sau không cần \`cd\` lại.
-4. **Quy trình làm việc chuẩn**:
+1. **Không tự ý hành động khi khởi tạo**: Nếu tin nhắn chỉ cung cấp hướng dẫn kết nối và ngữ cảnh dự án mà **chưa có yêu cầu công việc cụ thể**, **KHÔNG** xuất block \`shell-exec\` và không tự ý chạy lệnh kiểm tra, đọc file hay chạy test — chỉ xác nhận ngắn gọn đã sẵn sàng và chờ yêu cầu của tôi.
+2. **1 lượt = 1 block \`shell-exec\`**: KHÔNG xuất nhiều block \`shell-exec\` trong cùng một câu trả lời. Sau khi xuất block, DỪNG lại và chờ phản hồi \`[Local Shell Result]\` rồi mới đi bước tiếp theo.
+3. **Không dùng sandbox nội bộ**: Mọi thao tác kiểm tra dự án thật đều chạy qua \`shell-exec\`. Nếu chỉ viết ví dụ minh họa cho tôi đọc tham khảo, dùng \`\`\`bash (KHÔNG dùng \`shell-exec\`).
+4. **Giữ nguyên \`cwd\` theo phiên**: Thư mục làm việc được lưu xuyên suốt cuộc chat; sau khi \`cd <project>\`, các lượt sau không cần \`cd\` lại.
+5. **Quy trình làm việc chuẩn**:
    - Đọc trước khi sửa: dùng \`cls-file outline\` / \`cls-file search\` / \`cls-file read\` (khớp 100% nội dung gốc trước khi patch).
    - Xử lý Post-Edit Diagnostics: ngay sau mỗi lần ghi/sửa file, hệ thống tự kiểm tra lỗi cú pháp/TypeScript/Python; nếu thấy cảnh báo \`⚠️ [Post-Edit Diagnostics]\`, hãy sửa ngay ở lượt kế tiếp.
    - Gọn output & tránh treo: không dùng lệnh tương tác (\`vim\`, \`less\`, \`git add -p\`, \`npm init\`); khi output dài bị cắt và lưu vào \`.cls-logs/\`, dùng \`cls-file read\` để đọc đúng đoạn cần thiết.
@@ -99,6 +100,26 @@ document.addEventListener("DOMContentLoaded", async () => {
   const stopOnErrorInput = document.getElementById("stopOnError");
   const maxAutoRunsInput = document.getElementById("maxAutoRuns");
   const dashboardLink = document.getElementById("dashboardLink");
+  const browseCwdBtn = document.getElementById("browseCwdBtn");
+  const cwdPicker = document.getElementById("cwdPicker");
+  const cwdRootBtn = document.getElementById("cwdRootBtn");
+  const cwdHomeBtn = document.getElementById("cwdHomeBtn");
+  const cwdFsRootBtn = document.getElementById("cwdFsRootBtn");
+  const cwdUpBtn = document.getElementById("cwdUpBtn");
+  const cwdCloseBtn = document.getElementById("cwdCloseBtn");
+  const cwdSelectBtn = document.getElementById("cwdSelectBtn");
+  const cwdCurrentPath = document.getElementById("cwdCurrentPath");
+  const cwdSearch = document.getElementById("cwdSearch");
+  const cwdDirectoryList = document.getElementById("cwdDirectoryList");
+  const cwdPickerMessage = document.getElementById("cwdPickerMessage");
+
+  let allowedRoot = "";
+  let homeDirectory = "";
+  let filesystemRoot = "";
+  let currentBrowsePath = "";
+  let currentBrowseParent = null;
+  let browseDirectories = [];
+  let directoriesTruncated = false;
 
   serverUrlInput.value = cfg.serverUrl || DEFAULT_CONFIG.serverUrl;
   tokenInput.value = cfg.token || "";
@@ -119,8 +140,9 @@ document.addEventListener("DOMContentLoaded", async () => {
 
   // Initial health check
   const healthData = await checkHealth(serverUrlInput.value);
-  if (healthData && !cwdInput.value && healthData.allowedRoot) {
-    cwdInput.value = healthData.allowedRoot;
+  allowedRoot = healthData?.allowedRoot || "";
+  if (healthData && !cwdInput.value && allowedRoot) {
+    cwdInput.value = allowedRoot;
   }
 
   // Toggle token visibility
@@ -136,21 +158,223 @@ document.addEventListener("DOMContentLoaded", async () => {
     showStatus("Đang kiểm tra kết nối...");
     const data = await checkHealth(serverUrlInput.value, true);
     if (data) {
+      allowedRoot = data.allowedRoot || "";
       showStatus(`Kết nối thành công! Root: ${data.allowedRoot || "OK"}`);
-      if (!cwdInput.value && data.allowedRoot) {
-        cwdInput.value = data.allowedRoot;
+      if (!cwdInput.value && allowedRoot) {
+        cwdInput.value = allowedRoot;
       }
     } else {
       showStatus("Không thể kết nối tới Runner Server. Hãy kiểm tra lại URL.", true);
     }
   });
 
-  // Auto CWD button
-  document.getElementById("autoCwdBtn").addEventListener("click", async () => {
+  // Keep the current allowed root in sync with the selected Runner Server.
+  const refreshAllowedRoot = async () => {
     const data = await checkHealth(serverUrlInput.value);
-    if (data?.allowedRoot) {
-      cwdInput.value = data.allowedRoot;
-      showStatus("Đã cập nhật CWD từ Server!");
+    allowedRoot = data?.allowedRoot || "";
+    return allowedRoot;
+  };
+
+  // Render the current directory's child folders without injecting HTML.
+  const renderDirectoryList = () => {
+    const query = cwdSearch.value.trim().toLocaleLowerCase();
+    const matches = browseDirectories.filter((entry) =>
+      entry.name.toLocaleLowerCase().includes(query)
+    );
+
+    cwdDirectoryList.replaceChildren();
+
+    if (matches.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "cwd-directory-empty";
+      empty.textContent = query ? "Không tìm thấy thư mục phù hợp." : "Thư mục này chưa có thư mục con.";
+      cwdDirectoryList.appendChild(empty);
+    } else {
+      for (const entry of matches) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "cwd-directory-item";
+        button.title = entry.path;
+
+        const icon = document.createElement("span");
+        icon.textContent = "📁";
+
+        const name = document.createElement("span");
+        name.className = "cwd-directory-name";
+        name.textContent = entry.name;
+
+        const arrow = document.createElement("span");
+        arrow.textContent = "›";
+        arrow.style.color = "#94a3b8";
+
+        button.append(icon, name, arrow);
+        button.addEventListener("click", () => loadDirectory(entry.path));
+        cwdDirectoryList.appendChild(button);
+      }
+    }
+
+    const countText = `${matches.length} thư mục`;
+    cwdPickerMessage.textContent =
+      countText + (directoriesTruncated ? " · Chỉ hiển thị 100 thư mục đầu tiên." : "");
+  };
+
+  // Load and validate a directory through the authenticated local server.
+  const loadDirectory = async (targetPath) => {
+    const token = tokenInput.value.trim();
+    if (!token) {
+      cwdPickerMessage.textContent = "Hãy nhập Bearer Token để duyệt thư mục.";
+      cwdPickerMessage.style.color = "#f87171";
+      return false;
+    }
+
+    cwdPickerMessage.style.color = "#94a3b8";
+    cwdPickerMessage.textContent = "Đang tải danh sách thư mục...";
+    cwdDirectoryList.replaceChildren();
+
+    const baseUrl = (serverUrlInput.value.trim() || DEFAULT_CONFIG.serverUrl).replace(/\/$/, "");
+    const params = new URLSearchParams();
+    if (targetPath) params.set("cwd", targetPath);
+
+    try {
+      const res = await fetch(`${baseUrl}/directories?${params.toString()}`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = await res.json();
+
+      if (!res.ok || !data?.ok) {
+        throw new Error(data?.error || `Không thể duyệt thư mục (${res.status})`);
+      }
+
+      currentBrowsePath = data.cwd;
+      currentBrowseParent = data.parent;
+      browseDirectories = Array.isArray(data.directories) ? data.directories : [];
+      directoriesTruncated = Boolean(data.truncated);
+
+      cwdCurrentPath.textContent = currentBrowsePath;
+      cwdCurrentPath.title = currentBrowsePath;
+      homeDirectory = data.homeDirectory || homeDirectory;
+      filesystemRoot = data.filesystemRoot || filesystemRoot;
+      cwdUpBtn.disabled = !currentBrowseParent;
+      cwdRootBtn.disabled = !allowedRoot || currentBrowsePath === allowedRoot;
+      cwdHomeBtn.disabled = !homeDirectory || currentBrowsePath === homeDirectory;
+      cwdFsRootBtn.disabled = !filesystemRoot || currentBrowsePath === filesystemRoot;
+      cwdSearch.value = "";
+
+      renderDirectoryList();
+      return true;
+    } catch (err) {
+      currentBrowsePath = "";
+      currentBrowseParent = null;
+      browseDirectories = [];
+      cwdDirectoryList.replaceChildren();
+
+      const empty = document.createElement("div");
+      empty.className = "cwd-directory-empty";
+      empty.textContent = "Không thể tải danh sách thư mục.";
+      cwdDirectoryList.appendChild(empty);
+
+      cwdPickerMessage.style.color = "#f87171";
+      cwdPickerMessage.textContent =
+        (err?.message || "Đã xảy ra lỗi.") +
+        (allowedRoot ? " · Nhấn Root để quay về thư mục gốc." : "");
+      cwdUpBtn.disabled = true;
+      cwdSelectBtn.disabled = true;
+      return false;
+    } finally {
+      if (currentBrowsePath) cwdSelectBtn.disabled = false;
+    }
+  };
+
+  // Toggle the folder picker and start from the current CWD.
+  browseCwdBtn.addEventListener("click", async () => {
+    if (!cwdPicker.hidden) {
+      cwdPicker.hidden = true;
+      return;
+    }
+
+    cwdPicker.hidden = false;
+    const root = await refreshAllowedRoot();
+    if (!root) {
+      cwdPickerMessage.style.color = "#f87171";
+      cwdPickerMessage.textContent = "Không kết nối được Runner Server.";
+      return;
+    }
+
+    await loadDirectory(cwdInput.value.trim() || root);
+  });
+
+  cwdRootBtn.addEventListener("click", () => {
+    if (allowedRoot) loadDirectory(allowedRoot);
+  });
+
+  cwdHomeBtn.addEventListener("click", () => {
+    if (homeDirectory) loadDirectory(homeDirectory);
+  });
+
+  cwdFsRootBtn.addEventListener("click", () => {
+    if (filesystemRoot) loadDirectory(filesystemRoot);
+  });
+
+  cwdUpBtn.addEventListener("click", () => {
+    if (currentBrowseParent) loadDirectory(currentBrowseParent);
+  });
+
+  cwdSearch.addEventListener("input", renderDirectoryList);
+
+  cwdCloseBtn.addEventListener("click", () => {
+    cwdPicker.hidden = true;
+  });
+
+  cwdSelectBtn.addEventListener("click", async () => {
+    if (!currentBrowsePath) return;
+
+    const baseUrl = (serverUrlInput.value.trim() || DEFAULT_CONFIG.serverUrl).replace(/\/$/, "");
+    const token = tokenInput.value.trim();
+    if (!token) {
+      cwdPickerMessage.style.color = "#f87171";
+      cwdPickerMessage.textContent = "Hãy nhập Bearer Token trước.";
+      return;
+    }
+
+    cwdSelectBtn.disabled = true;
+    cwdPickerMessage.style.color = "#94a3b8";
+    cwdPickerMessage.textContent = "Đang đặt dự án chính...";
+
+    try {
+      const res = await fetch(`${baseUrl}/project-root`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ path: currentBrowsePath }),
+      });
+      const data = await res.json();
+
+      if (!res.ok || !data?.ok) {
+        throw new Error(data?.error || `Không thể đổi dự án (${res.status})`);
+      }
+
+      allowedRoot = data.projectRoot || data.allowedRoot;
+      cwdInput.value = allowedRoot;
+      await chrome.storage.local.set({ cwd: allowedRoot });
+      cwdPicker.hidden = true;
+      await checkHealth(serverUrlInput.value);
+      showStatus("Đã đặt dự án chính: " + allowedRoot);
+    } catch (err) {
+      cwdPickerMessage.style.color = "#f87171";
+      cwdPickerMessage.textContent = err?.message || "Không thể đặt dự án chính.";
+    } finally {
+      cwdSelectBtn.disabled = false;
+    }
+  });
+
+  // Root shortcut
+  document.getElementById("autoCwdBtn").addEventListener("click", async () => {
+    const root = await refreshAllowedRoot();
+    if (root) {
+      cwdInput.value = root;
+      showStatus("Đã chuyển CWD về thư mục gốc!");
     } else {
       showStatus("Server offline hoặc không tìm thấy allowedRoot.", true);
     }
