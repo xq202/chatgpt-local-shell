@@ -158,6 +158,11 @@
   position: relative;
 }
 
+.cls-offscreen-turn {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 260px;
+}
+
 .cls-floating {
   position: fixed;
   right: 18px;

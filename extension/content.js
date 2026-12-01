@@ -2138,10 +2138,60 @@ ls -la
     }
   }
 
-  function scanAndMaybeAutoRun(isInitialScan = false) {
-    const pres = document.querySelectorAll(
-      '[data-code-block-source="true"], .scriptor-component-code-block, .scriptor-codeblock-virtualized, pre:not(.cls-output), .cm-editor, .monaco-editor'
+  let lastVirtualizedTurnCount = 0;
+
+  function optimizeLongConversationDom() {
+    const turnSelectors =
+      PLATFORM === "gemini"
+        ? "user-query, model-response"
+        : PLATFORM === "deepseek"
+          ? ".ds-message"
+          : PLATFORM === "qwen"
+            ? '[data-message-author-role], [class*="message-item"], [class*="chat-message"]'
+            : PLATFORM === "copilot"
+              ? '[data-testid="user-message"], [data-testid="copilot-message-reply-div"], [data-testid="copilot-message-div"]'
+              : '[data-thread-find-target="conversation"] [data-message-author-role], [data-turn-key]';
+
+    const turns = [...document.querySelectorAll(turnSelectors)].filter(
+      (el) => !el.closest("#cls-floating-pill, .cls-root-popover")
     );
+
+    if (turns.length !== lastVirtualizedTurnCount) {
+      lastVirtualizedTurnCount = turns.length;
+      const keepVisibleTail = 4;
+      const cutoff = Math.max(0, turns.length - keepVisibleTail);
+      for (let i = 0; i < turns.length; i++) {
+        if (i < cutoff) {
+          turns[i].classList.add("cls-offscreen-turn");
+        } else {
+          turns[i].classList.remove("cls-offscreen-turn");
+        }
+      }
+    }
+
+    const outputs = [...document.querySelectorAll(".cls-output-wrapper")];
+    if (outputs.length > 2) {
+      for (let i = 0; i < outputs.length - 2; i++) {
+        const wrapper = outputs[i];
+        if (wrapper.dataset.clsAutoCollapsed === "1") continue;
+        wrapper.dataset.clsAutoCollapsed = "1";
+        const pre = wrapper.querySelector(".cls-output");
+        const toggleBtn = wrapper.querySelector(".cls-tool-btn");
+        if (pre && !pre.classList.contains("collapsed")) {
+          pre.classList.add("collapsed");
+          if (toggleBtn && (toggleBtn.textContent === "Thu gọn" || toggleBtn.textContent === "Collapse")) {
+            toggleBtn.textContent = "Mở rộng";
+          }
+        }
+      }
+    }
+  }
+
+  function scanAndMaybeAutoRun(isInitialScan = false) {
+    const selector = isInitialScan
+      ? '[data-code-block-source="true"], .scriptor-component-code-block, .scriptor-codeblock-virtualized, pre:not(.cls-output), .cm-editor, .monaco-editor'
+      : '[data-code-block-source="true"]:not([data-cls-attached="1"]), .scriptor-component-code-block:not([data-cls-attached="1"]), .scriptor-codeblock-virtualized:not([data-cls-attached="1"]), pre:not(.cls-output):not([data-cls-attached="1"]), .cm-editor:not([data-cls-attached="1"]), .monaco-editor:not([data-cls-attached="1"])';
+    const pres = document.querySelectorAll(selector);
 
     for (const preEl of pres) {
       if (
@@ -2151,6 +2201,8 @@ ls -la
         continue;
       attachToPre(preEl, isInitialScan);
     }
+
+    optimizeLongConversationDom();
 
     if (isInitialScan) {
       rememberExistingAssistantMessages();
@@ -2319,11 +2371,12 @@ ls -la
       return 0;
     }
 
-    // Lọc bỏ các node con lồng nhau để tránh đếm trùng lặp ký tự
-    const topNodes = nodes.filter((node) => !nodes.some((other) => other !== node && other.contains(node)));
     let total = 0;
-    for (const node of topNodes) {
-      total += (node.textContent || "").trim().length;
+    let prevTop = null;
+    for (const node of nodes) {
+      if (prevTop && prevTop.contains(node)) continue;
+      prevTop = node;
+      total += (node.textContent || "").length;
     }
     return total;
   }
@@ -2337,7 +2390,7 @@ ls -la
       force = true;
     }
     const now = Date.now();
-    if (!force && now - lastContextRefreshAt < 1200) return;
+    if (!force && now - lastContextRefreshAt < 2500) return;
     lastContextRefreshAt = now;
 
     const convChars = getConversationChars();
