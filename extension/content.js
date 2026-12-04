@@ -1,36 +1,23 @@
 (() => {
-  const PLATFORM =
-    location.hostname === "gemini.google.com"
-      ? "gemini"
-      : location.hostname === "chat.deepseek.com"
-        ? "deepseek"
-        : location.hostname === "chat.qwen.ai"
-          ? "qwen"
-          : location.hostname === "copilot.com" ||
-              location.hostname === "copilot.microsoft.com" ||
-              location.hostname.endsWith(".copilot.com")
-            ? "copilot"
-            : location.hostname === "chat.z.ai" ||
-                location.hostname.endsWith(".z.ai")
-              ? "zai"
-              : location.hostname === "ptero.pro" ||
-                  location.hostname.endsWith(".ptero.pro")
-                ? "ptero"
-                : "chatgpt";
-  const PLATFORM_LABEL =
-    PLATFORM === "gemini"
-      ? "Gemini"
-      : PLATFORM === "deepseek"
-        ? "DeepSeek"
-        : PLATFORM === "qwen"
-          ? "Qwen"
-          : PLATFORM === "copilot"
-            ? "Copilot"
-            : PLATFORM === "zai"
-              ? "Z.ai"
-              : PLATFORM === "ptero"
-                ? "Ptero"
-                : "ChatGPT";
+  const PLATFORM_MATCHERS = [
+    ["gemini", (h) => h === "gemini.google.com"],
+    ["deepseek", (h) => h === "chat.deepseek.com"],
+    ["qwen", (h) => h === "chat.qwen.ai"],
+    ["copilot", (h) => h === "copilot.com" || h === "copilot.microsoft.com" || h.endsWith(".copilot.com")],
+    ["zai", (h) => h === "chat.z.ai" || h.endsWith(".z.ai")],
+    ["ptero", (h) => h === "ptero.pro" || h.endsWith(".ptero.pro")],
+  ];
+  const PLATFORM = PLATFORM_MATCHERS.find(([, match]) => match(location.hostname))?.[0] || "chatgpt";
+  const PLATFORM_LABELS = {
+    gemini: "Gemini",
+    deepseek: "DeepSeek",
+    qwen: "Qwen",
+    copilot: "Copilot",
+    zai: "Z.ai",
+    ptero: "Ptero",
+    chatgpt: "ChatGPT",
+  };
+  const PLATFORM_LABEL = PLATFORM_LABELS[PLATFORM] || "ChatGPT";
 
   const DEFAULT_CONFIG = {
     serverUrl: "http://127.0.0.1:19888",
@@ -1214,14 +1201,6 @@ ls -la
       const codeText = extractCodeText(preEl, codeEl);
       const hasProgConstructs = /^\s*(def\s|class\s|import\s|from\s+\S+\s+import\s|function\s|const\s|package\s|#include|using\s)/m.test(codeText);
       if (!hasProgConstructs && looksLikeShellCommand(codeText)) {
-        return "shell-exec";
-      }
-      if (sawGenericHeader) return "bash";
-    }
-
-    if (PLATFORM === "ptero-legacy") {
-      const codeText = extractCodeText(preEl, codeEl);
-      if (looksLikeShellCommand(codeText)) {
         return "shell-exec";
       }
       if (sawGenericHeader) return "bash";
