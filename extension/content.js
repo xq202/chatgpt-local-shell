@@ -10,7 +10,13 @@
               location.hostname === "copilot.microsoft.com" ||
               location.hostname.endsWith(".copilot.com")
             ? "copilot"
-            : "chatgpt";
+            : location.hostname === "chat.z.ai" ||
+                location.hostname.endsWith(".z.ai")
+              ? "zai"
+              : location.hostname === "ptero.pro" ||
+                  location.hostname.endsWith(".ptero.pro")
+                ? "ptero"
+                : "chatgpt";
   const PLATFORM_LABEL =
     PLATFORM === "gemini"
       ? "Gemini"
@@ -20,7 +26,11 @@
           ? "Qwen"
           : PLATFORM === "copilot"
             ? "Copilot"
-            : "ChatGPT";
+            : PLATFORM === "zai"
+              ? "Z.ai"
+              : PLATFORM === "ptero"
+                ? "Ptero"
+                : "ChatGPT";
 
   const DEFAULT_CONFIG = {
     serverUrl: "http://127.0.0.1:19888",
@@ -504,11 +514,264 @@ ls -la
 
   // Auto-run tracking
   let knownAssistantMessages = new WeakSet();
+  let liveObservedAssistantMessages = new WeakSet();
+  let processedAssistantKeys = new Set();
+  let processedCommandKeys = new Set();
+  let prevRenderedAssistantKeys = [];
+  let highestSeenTurnNumber = -1;
+  let lastTrackedPathname = location.pathname;
+  let navigationSuppressUntil = 0;
+  let lastUserScrollAt = 0;
+  let lastStreamingSeenAt = 0;
+  let lastUserPromptAt = 0;
   const pendingAutoMessages = new Set();
   let autoRunTimer = null;
   let autoRunProcessing = false;
   const AUTO_RUN_SETTLE_MS = 650;
   const AUTO_RUN_RECHECK_MS = 350;
+  const BOTTOM_SCROLL_THRESHOLD_PX = 220;
+
+  function findConversationScrollContainer() {
+    const messages = getAssistantMessages();
+    const anchor =
+      messages[messages.length - 1] ||
+      document.querySelector('[data-thread-find-target="conversation"], main, [role="main"]');
+    let cur = anchor?.parentElement;
+    while (cur && cur !== document.body && cur !== document.documentElement) {
+      const style = window.getComputedStyle(cur);
+      const overflowY = style.overflowY;
+      if (
+        (overflowY === "auto" || overflowY === "scroll" || overflowY === "overlay") &&
+        cur.scrollHeight > cur.clientHeight + 40
+      ) {
+        return cur;
+      }
+      cur = cur.parentElement;
+    }
+    return document.scrollingElement || document.documentElement;
+  }
+
+  function isConversationNearBottom() {
+    const scroller = findConversationScrollContainer();
+    if (!scroller) return true;
+    const distanceFromBottom = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
+    return distanceFromBottom <= BOTTOM_SCROLL_THRESHOLD_PX;
+  }
+
+  function isMessageViewportNearBottom(message) {
+    if (!message || typeof message.getBoundingClientRect !== "function") return true;
+    const rect = message.getBoundingClientRect();
+    if (rect.width === 0 && rect.height === 0) return false;
+    const viewportHeight = window.innerHeight || document.documentElement.clientHeight || 800;
+    // A historical message scrolled into view sits near the top/middle while conversation bottom is far below
+    return rect.bottom >= 0 && rect.top <= viewportHeight + 120 && isConversationNearBottom();
+  }
+
+  function getStableAssistantDomId(message) {
+    if (!message) return "";
+    const msgIdEl = message.matches?.("[data-message-id]")
+      ? message
+      : message.querySelector?.("[data-message-id]") || message.closest?.("[data-message-id]");
+    const msgId = msgIdEl?.getAttribute("data-message-id");
+    if (msgId) return `msgid:${msgId}`;
+
+    const turnEl = message.closest?.(
+      'article[data-testid^="conversation-turn-"], [data-turn-id], [data-turn-key], [data-chatgpt-search-unit-key]'
+    );
+    const turnId = turnEl?.getAttribute("data-turn-id");
+    if (turnId) return `turnid:${turnId}`;
+    const turnKey = turnEl?.getAttribute("data-turn-key");
+    if (turnKey) return `turnkey:${turnKey}`;
+    const searchKey = turnEl?.getAttribute("data-chatgpt-search-unit-key");
+    if (searchKey) return `searchkey:${searchKey}`;
+    const testId = turnEl?.getAttribute("data-testid");
+    if (testId) return `testid:${testId}`;
+
+    const normalized = getMessageSnapshot(message).replace(/\s+/g, " ").trim().slice(0, 400);
+    return normalized ? `snap:${normalized.length}:${hashTextFnv1a(normalized)}` : "";
+  }
+
+  function isTopScrollVirtualizationMount(messages) {
+    const currentKeys = messages.map(getStableAssistantDomId).filter(Boolean);
+    const prevKeys = prevRenderedAssistantKeys;
+    prevRenderedAssistantKeys = currentKeys;
+
+    if (!prevKeys.length || !currentKeys.length) return false;
+    const currentSet = new Set(currentKeys);
+    const prevLast = prevKeys[prevKeys.length - 1];
+    const currentLast = currentKeys[currentKeys.length - 1];
+
+    // If the previously bottom-most assistant turn was unmounted from the DOM while new turns appeared above,
+    // ChatGPT's virtualized list is rendering older history as the user scrolls upward.
+    if (prevLast && !currentSet.has(prevLast) && currentLast !== prevLast) {
+      return true;
+    }
+
+    // Also detect upward prepend: previous first item shifted down because older turns mounted at index 0
+    const prevFirst = prevKeys[0];
+    const prevFirstNewIdx = currentKeys.indexOf(prevFirst);
+    if (prevFirstNewIdx > 0 && currentLast === prevLast) {
+      return true;
+    }
+
+    return false;
+  }
+
+  function isHistoricalScrollMount(message = null) {
+    if (message && liveObservedAssistantMessages.has(message)) {
+      return false;
+    }
+    const streaming = isPlatformStreaming();
+    if (streaming) {
+      lastStreamingSeenAt = Date.now();
+      return false;
+    }
+    const now = Date.now();
+    const recentlyStreamed = now - lastStreamingSeenAt < 4000;
+    const recentlyPrompted = now - lastUserPromptAt < 12000;
+    if (recentlyStreamed || recentlyPrompted) {
+      return false;
+    }
+
+    // Without an active/recent stream or user prompt, any mount while scrolled away from bottom is historical
+    if (!isConversationNearBottom()) return true;
+    if (now - lastUserScrollAt < 1200) return true;
+    if (message && !isMessageViewportNearBottom(message)) return true;
+    return false;
+  }
+
+  function collectRawShellExecCodes(message) {
+    if (!message) return [];
+    const selector =
+      '[data-code-block-source="true"], .scriptor-component-code-block, .scriptor-codeblock-virtualized, .app-code[data-code-view], pre:not(.cls-output), .cm-editor, .monaco-editor';
+    const candidates = [
+      ...(message.matches?.(selector) ? [message] : []),
+      ...message.querySelectorAll(selector),
+    ];
+    const codes = [];
+    for (const el of candidates) {
+      if (
+        el.classList.contains("cls-output") ||
+        el.closest(".cls-output, .cls-bar, #cls-floating-pill, .cls-output-wrapper, .thinking-chain-container, .ds-think-content, [class*='think-content'], [class*='thinking-content'], [class*='reasoning-content']")
+      ) {
+        continue;
+      }
+      const codeEl = getCodeElement(el);
+      if (!codeEl) continue;
+      const codeText = extractCodeText(el, codeEl).trim();
+      if (!codeText || isManualInstructionBlock(codeText)) continue;
+      if (detectLang(el, codeEl) === "shell-exec") {
+        codes.push(codeText);
+      }
+    }
+    return codes;
+  }
+
+  function hashTextFnv1a(str) {
+    let h = 0x811c9dc5;
+    for (let i = 0; i < str.length; i++) {
+      h ^= str.charCodeAt(i);
+      h = Math.imul(h, 0x01000193);
+    }
+    return (h >>> 0).toString(36);
+  }
+
+  function extractTurnNumber(message) {
+    if (!message) return -1;
+    const turnArticle = message.closest(
+      'article[data-testid^="conversation-turn-"], [data-testid^="conversation-turn-"], [data-turn-key]'
+    );
+    const testId = turnArticle?.getAttribute("data-testid") || "";
+    const m = testId.match(/conversation-turn-(\d+)/);
+    if (m) return Number(m[1]);
+    const turnKey = turnArticle?.getAttribute("data-turn-key") || "";
+    const mk = turnKey.match(/(?:^|[:_-])(\d+)$/);
+    if (mk) return Number(mk[1]);
+    return -1;
+  }
+
+  function getAssistantTrackingKeys(message) {
+    const keys = [];
+    if (!message) return keys;
+
+    const msgIdEl = message.matches?.("[data-message-id]")
+      ? message
+      : message.querySelector?.("[data-message-id]") || message.closest?.("[data-message-id]");
+    const msgId = msgIdEl?.getAttribute("data-message-id");
+    if (msgId) keys.push(`msgid:${msgId}`);
+
+    const turnEl = message.closest?.(
+      'article[data-testid^="conversation-turn-"], [data-turn-id], [data-turn-key], [data-chatgpt-search-unit-key]'
+    );
+    const turnId = turnEl?.getAttribute("data-turn-id");
+    if (turnId) keys.push(`turnid:${turnId}`);
+    const turnKey = turnEl?.getAttribute("data-turn-key");
+    if (turnKey) keys.push(`turnkey:${turnKey}`);
+    const searchKey = turnEl?.getAttribute("data-chatgpt-search-unit-key");
+    if (searchKey) keys.push(`searchkey:${searchKey}`);
+
+    const turnNum = extractTurnNumber(message);
+    if (turnNum >= 0) keys.push(`turnnum:${turnNum}`);
+
+    if (!keys.length) {
+      // zai/ptero & other platforms without stable DOM identity (msgid/turn attrs):
+      // fall back to a content-snapshot hash so key-based dedupe still works after DOM remounts
+      const normalized = getMessageSnapshot(message).replace(/\s+/g, " ").trim().slice(0, 400);
+      if (normalized) keys.push(`snap:${normalized.length}:${hashTextFnv1a(normalized)}`);
+    }
+
+    return keys;
+  }
+
+  function getCommandTrackingKey(message, rawCode) {
+    const trimmed = String(rawCode || "").trim();
+    if (!trimmed) return "";
+    // Scope command dedupe strictly to a unique turn/message identity so repeated commands (e.g. `ls -la`) in new turns still run
+    const identityKeys = getAssistantTrackingKeys(message);
+    if (!identityKeys.length) return "";
+    return `cmd:${location.pathname}:${identityKeys[0]}:${trimmed.length}:${hashTextFnv1a(trimmed)}`;
+  }
+
+  function markAssistantProcessed(message) {
+    if (!message) return;
+    knownAssistantMessages.add(message);
+    liveObservedAssistantMessages.delete(message);
+    const turnNum = extractTurnNumber(message);
+    if (turnNum > highestSeenTurnNumber) {
+      highestSeenTurnNumber = turnNum;
+    }
+    for (const key of getAssistantTrackingKeys(message)) {
+      processedAssistantKeys.add(key);
+    }
+    for (const rawCode of collectRawShellExecCodes(message)) {
+      const cmdKey = getCommandTrackingKey(message, rawCode);
+      if (cmdKey) processedCommandKeys.add(cmdKey);
+    }
+  }
+
+  function isAssistantAlreadyProcessed(message) {
+    if (!message) return false;
+    if (liveObservedAssistantMessages.has(message)) {
+      return false;
+    }
+    const turnNum = extractTurnNumber(message);
+    if (turnNum >= 0 && turnNum < highestSeenTurnNumber) {
+      return true;
+    }
+    const keys = getAssistantTrackingKeys(message);
+    if (keys.some((key) => processedAssistantKeys.has(key))) {
+      return true;
+    }
+    const rawCodes = collectRawShellExecCodes(message);
+    if (rawCodes.length > 0) {
+      const allBlocksSeen = rawCodes.every((rawCode) => {
+        const cmdKey = getCommandTrackingKey(message, rawCode);
+        return Boolean(cmdKey) && processedCommandKeys.has(cmdKey);
+      });
+      if (allBlocksSeen) return true;
+    }
+    return false;
+  }
 
   async function loadConfig() {
     const stored = await chrome.storage.local.get(DEFAULT_CONFIG);
@@ -587,7 +850,21 @@ ls -la
                 '[data-testid="ai-message"][aria-busy="true"]',
                 '[data-content="ai-message"][aria-busy="true"]',
               ]
-            : [
+            : PLATFORM === "zai"
+              ? [
+                  'button[aria-label="Stop" i]',
+                  'button[aria-label*="Stop" i]',
+                  'button[aria-label*="Dừng" i]',
+                  'button[aria-label*="停止" i]',
+                  '[data-slot="agent-thinking-indicator"]',
+                ]
+              : PLATFORM === "ptero"
+                ? [
+                    "#chat-send-btn.is-stop",
+                    'button#chat-send-btn[title*="Stop" i]',
+                    'button#chat-send-btn[aria-label*="Stop" i]',
+                  ]
+                : [
                 'button[data-testid="stop-button"]',
                 'button[data-testid="stop-generating-button"]',
                 'button[aria-label="Stop" i]',
@@ -632,18 +909,22 @@ ls -la
         });
         if (stopBtn) return true;
       }
-    } else if (PLATFORM === "deepseek" || PLATFORM === "qwen" || PLATFORM === "copilot") {
+    } else if (PLATFORM === "deepseek" || PLATFORM === "qwen" || PLATFORM === "copilot" || PLATFORM === "zai") {
       const editorSel = PLATFORM === "deepseek"
         ? "textarea#chat-input, textarea"
         : PLATFORM === "qwen"
           ? 'textarea.message-input-textarea, #chat-input, div[contenteditable="true"][role="textbox"], textarea'
-          : '#m365-chat-editor-target-element, [data-lexical-editor="true"], textarea#userInput, textarea[data-testid="composer-input"], [contenteditable="true"][role="textbox"], textarea';
+          : PLATFORM === "zai"
+            ? "textarea#chat-input, textarea._message-input-scope, textarea"
+            : '#m365-chat-editor-target-element, [data-lexical-editor="true"], textarea#userInput, textarea[data-testid="composer-input"], [contenteditable="true"][role="textbox"], textarea';
       const editor = [...document.querySelectorAll(editorSel)].find(isVisible);
       const composer = PLATFORM === "deepseek"
         ? (editor?.closest(".bf38813a, .ec4f5d61, form") || editor?.parentElement?.parentElement)
         : PLATFORM === "qwen"
           ? (editor?.closest(".message-input-container, .chat-input-container, form") || editor?.parentElement?.parentElement?.parentElement)
-          : (editor?.closest('.fai-BebopLiteChatInput, [class*="ChatInput"], [data-testid="composer"], form, [class*="composer"], [class*="input"]') || editor?.parentElement?.parentElement?.parentElement);
+          : PLATFORM === "zai"
+            ? (editor?.closest(".messageInputContainer, form") || editor?.parentElement?.parentElement?.parentElement)
+            : (editor?.closest('.fai-BebopLiteChatInput, [class*="ChatInput"], [data-testid="composer"], form, [class*="composer"], [class*="input"]') || editor?.parentElement?.parentElement?.parentElement);
       if (composer) {
         const actionBtns = [...composer.querySelectorAll('div[role="button"], button')];
         const hasStopSquare = actionBtns.some((btn) => {
@@ -667,7 +948,7 @@ ls -la
   function getCodeElement(preEl) {
     return (
       preEl.querySelector(
-        '[data-virtualized-code-find-root="true"] [role="textbox"][aria-readonly="true"], code, .cm-content, .view-lines'
+        '[data-virtualized-code-find-root="true"] [role="textbox"][aria-readonly="true"], .app-code-rows, code, .cm-content, .view-lines'
       ) || preEl
     );
   }
@@ -675,6 +956,20 @@ ls -la
   function extractCodeText(preEl, codeEl) {
     const target = codeEl || getCodeElement(preEl);
     if (!target) return "";
+    const appCodeRows = target.classList?.contains("app-code-rows")
+      ? target
+      : target.querySelector?.(".app-code-rows") || preEl?.querySelector?.(".app-code-rows");
+    if (appCodeRows) {
+      const rows = [...appCodeRows.querySelectorAll(".app-code-row")];
+      if (rows.length) {
+        return rows
+          .map((row) => {
+            const textEl = row.querySelector(".app-code-text") || row;
+            return (textEl.innerText || textEl.textContent || "").replace(/\u00a0/g, " ");
+          })
+          .join("\n");
+      }
+    }
     const virtualLines = [...target.querySelectorAll("[data-line-index]")];
     if (virtualLines.length) {
       return virtualLines
@@ -759,7 +1054,20 @@ ls -la
           ? preEl.closest(".qwen-markdown-code, .code-block, [class*='code-block'], [class*='markdown-code'], [class*='codeBlock']")
           : PLATFORM === "copilot"
             ? preEl.closest('.scriptor-component-code-block, .scriptor-codeblock-virtualized, [id^="code-block-host-"], [data-testid*="code"], [class*="code-block"], [class*="CodeBlock"], [class*="codeBlock"]')
-            : null;
+            : PLATFORM === "zai"
+              ? (preEl.closest(".app-code[data-code-view]")?.parentElement?.parentElement || preEl.closest(".app-code[data-code-view]"))
+              : PLATFORM === "ptero"
+                ? preEl.closest(".chat-code-block")
+                : null;
+
+    let sawGenericHeader = false;
+
+    if (PLATFORM === "ptero" && platformCodeBlock) {
+      const infoEl = platformCodeBlock.querySelector(".chat-code-block-lang");
+      const infoLabel = (infoEl?.textContent || "").trim().toLowerCase();
+      if (SUPPORTED_LANGS.has(infoLabel)) return infoLabel;
+      if (GENERIC_CODE_HEADERS.has(infoLabel)) sawGenericHeader = true;
+    }
 
     if (PLATFORM === "deepseek" && platformCodeBlock) {
       const infoEl = platformCodeBlock.querySelector(
@@ -768,8 +1076,6 @@ ls -la
       const infoLabel = (infoEl?.textContent || "").trim().toLowerCase();
       if (SUPPORTED_LANGS.has(infoLabel)) return infoLabel;
     }
-
-    let sawGenericHeader = false;
 
     if (PLATFORM === "qwen") {
       if (platformCodeBlock) {
@@ -895,6 +1201,22 @@ ls -la
       if (sawGenericHeader && !copilotSawMisdetectedHtml) return "bash";
     }
 
+    if (PLATFORM === "zai") {
+      const codeText = extractCodeText(preEl, codeEl);
+      if (looksLikeShellCommand(codeText)) {
+        return "shell-exec";
+      }
+      if (sawGenericHeader) return "bash";
+    }
+
+    if (PLATFORM === "ptero") {
+      const codeText = extractCodeText(preEl, codeEl);
+      if (looksLikeShellCommand(codeText)) {
+        return "shell-exec";
+      }
+      if (sawGenericHeader) return "bash";
+    }
+
     return "";
   }
 
@@ -961,7 +1283,21 @@ ls -la
                 'textarea[placeholder*="Copilot" i]',
                 "textarea",
               ].join(", ")
-            : [
+            : PLATFORM === "zai"
+              ? [
+                  "textarea#chat-input",
+                  "textarea._message-input-scope",
+                  'textarea[placeholder*="Send a Message" i]',
+                  "textarea",
+                ].join(", ")
+              : PLATFORM === "ptero"
+                ? [
+                    "textarea#chat-input",
+                    "textarea.chat-input",
+                    'textarea[placeholder*="Message the AI" i]',
+                    "textarea",
+                  ].join(", ")
+                : [
                 "#prompt-textarea",
                 'div[contenteditable="true"][role="textbox"]',
                 "textarea",
@@ -1164,7 +1500,20 @@ ls -la
                 '.fai-BebopLiteChatInput__actions button:not([data-testid="PlusMenuButton"])',
                 'button[type="submit"]',
               ]
-            : [
+            : PLATFORM === "zai"
+              ? [
+                  "button#send-message-button",
+                  "button.sendMessageButton",
+                  'button[aria-label*="Send" i]',
+                  'button[aria-label*="Gửi" i]',
+                  'button[type="submit"]',
+                ]
+              : PLATFORM === "ptero"
+                ? [
+                    "button#chat-send-btn",
+                    'button#chat-send-btn[title*="Send" i]',
+                  ]
+                : [
                 'button[data-testid="send-button"]',
                 'button[data-testid="composer-send-button"]',
                 "button#composer-submit-button",
@@ -1175,9 +1524,9 @@ ls -la
 
     const findSendButton = () => {
       const scope =
-        editor.closest('form, .input-area, .text-input-field, chat-input, .bf38813a, .ec4f5d61, .message-input-container, .chat-input-container, .fai-BebopLiteChatInput, [class*="ChatInput"], [data-testid="composer"], [class*="composer"]') ||
+        editor.closest('#chat-input-area, .chat-input-wrap, form, .input-area, .text-input-field, chat-input, .bf38813a, .ec4f5d61, .message-input-container, .chat-input-container, .messageInputContainer, .fai-BebopLiteChatInput, [class*="ChatInput"], [data-testid="composer"], [class*="composer"]') ||
         (PLATFORM === "deepseek" ? editor.parentElement?.parentElement : null) ||
-        (PLATFORM === "qwen" || PLATFORM === "copilot" ? editor.parentElement?.parentElement?.parentElement : null) ||
+        (PLATFORM === "qwen" || PLATFORM === "copilot" || PLATFORM === "zai" ? editor.parentElement?.parentElement?.parentElement : null) ||
         document;
       const scopes = scope !== document ? [scope, document] : [document];
 
@@ -1259,6 +1608,11 @@ ls -la
       } catch {}
     };
 
+    const markPromptSubmitted = () => {
+      lastUserPromptAt = Date.now();
+      markSent();
+    };
+
     const isMessageSubmitted = () =>
       !editor.isConnected || !normalize(readEditor()) || isPlatformStreaming();
 
@@ -1269,7 +1623,7 @@ ls -la
       await new Promise((resolve) => setTimeout(resolve, 200));
 
       if (isMessageSubmitted()) {
-        markSent();
+        markPromptSubmitted();
         return { ok: true, sent: true, reason: "Tin nhắn đã được gửi." };
       }
 
@@ -1289,7 +1643,7 @@ ls -la
           await new Promise((resolve) => setTimeout(resolve, 500));
 
           if (isMessageSubmitted()) {
-            markSent();
+            markPromptSubmitted();
             return { ok: true, sent: true, reason: "Đã gửi qua nút Send." };
           }
           continue;
@@ -1301,7 +1655,7 @@ ls -la
         submitWithEnter();
         await new Promise((resolve) => setTimeout(resolve, 450));
         if (isMessageSubmitted()) {
-          markSent();
+          markPromptSubmitted();
           return { ok: true, sent: true, reason: "Đã gửi bằng phím Enter." };
         }
       }
@@ -1316,6 +1670,23 @@ ls -la
 
   function getCodeBlockHost(preEl) {
     if (!preEl) return null;
+    if (PLATFORM === "ptero") {
+      const block = preEl.closest(".chat-code-block");
+      if (block && block.parentElement) return block;
+    }
+    if (PLATFORM === "zai") {
+      const appCode = preEl.closest(".app-code[data-code-view]") || preEl;
+      const langWrap = appCode.parentElement;
+      const outerCard = langWrap?.parentElement;
+      if (
+        outerCard &&
+        outerCard.parentElement &&
+        outerCard.querySelector(".copy-code-button")
+      ) {
+        return outerCard;
+      }
+      if (appCode && appCode.parentElement) return appCode;
+    }
     if (PLATFORM === "chatgpt") {
       // Attach outside ChatGPT's inner React/CodeMirror code wrapper to avoid React reconciliation crashes
       const outerCard = preEl.closest(".contain-inline-size, [class*='contain-inline-size']");
@@ -1652,7 +2023,7 @@ ls -la
     if (
       !preEl ||
       preEl.classList.contains("cls-output") ||
-      preEl.closest(".cls-output, .cls-bar, #cls-floating-pill, .cls-output-wrapper, .ds-think-content, [class*='think-content'], [class*='thinking-content'], [class*='reasoning-content']")
+      preEl.closest(".cls-output, .cls-bar, #cls-floating-pill, .cls-output-wrapper, .thinking-chain-container, .ds-think-content, [class*='think-content'], [class*='thinking-content'], [class*='reasoning-content']")
     )
       return;
     if (preEl.dataset.clsAttached === "1" || preEl.closest("[data-cls-attached='1']")) return;
@@ -1714,6 +2085,30 @@ ls -la
   }
 
   function getAssistantMessages() {
+    if (PLATFORM === "zai") {
+      const root = document.getElementById("messages-container") || document;
+      const nodes = [...root.querySelectorAll(".chat-markdown")].filter((node) => {
+        if (
+          node.closest(
+            ".cls-output-wrapper, #cls-floating-pill, .cls-bar, .user-message, .thinking-chain-container, [class*='think-content'], [class*='thinking-content'], [class*='reasoning-content']"
+          )
+        ) {
+          return false;
+        }
+        return Boolean((node.innerText || node.textContent || "").trim());
+      });
+      return [...new Set(nodes)];
+    }
+
+    if (PLATFORM === "ptero") {
+      const nodes = [...document.querySelectorAll(".chat-msg.assistant")].filter((node) => {
+        if (node.closest(".cls-output-wrapper, #cls-floating-pill, .cls-bar")) return false;
+        const text = (node.innerText || node.textContent || "").trim();
+        return Boolean(text);
+      });
+      return nodes;
+    }
+
     if (PLATFORM === "gemini") {
       const selectors = [
         "model-response",
@@ -1911,6 +2306,7 @@ ls -la
 
   function rememberExistingAssistantMessages({ includeStreamingLatest = false } = {}) {
     const messages = getAssistantMessages();
+    prevRenderedAssistantKeys = messages.map(getStableAssistantDomId).filter(Boolean);
     const latest = messages[messages.length - 1];
     const shouldTrackStreaming =
       includeStreamingLatest && Boolean(latest) && isPlatformStreaming();
@@ -1919,10 +2315,11 @@ ls -la
 
     for (const message of messages) {
       if (shouldTrackStreaming && message === latest) {
-        knownAssistantMessages.delete(message);
+        knownAssistantMessages.add(message);
+        liveObservedAssistantMessages.add(message);
         pendingAutoMessages.add(message);
       } else {
-        knownAssistantMessages.add(message);
+        markAssistantProcessed(message);
       }
     }
 
@@ -1931,18 +2328,87 @@ ls -la
     }
   }
 
+  function handleConversationRouteChange(nextPathname) {
+    lastTrackedPathname = nextPathname;
+    lastVirtualizationKey = "";
+    lastLocalActivityChars = 0;
+    consecutiveAutoRuns = 0;
+    knownAssistantMessages = new WeakSet();
+    liveObservedAssistantMessages = new WeakSet();
+    processedAssistantKeys = new Set();
+    processedCommandKeys = new Set();
+    prevRenderedAssistantKeys = [];
+    highestSeenTurnNumber = -1;
+    lastUserPromptAt = 0;
+    pendingAutoMessages.clear();
+    clearTimeout(autoRunTimer);
+    autoRunTimer = null;
+    navigationSuppressUntil = Date.now() + 1500;
+    rememberExistingAssistantMessages({ includeStreamingLatest: false });
+    refreshConversationContextStats(0, true);
+  }
+
   function collectLatestAssistantMessage() {
     if (!isAutoModeActive()) return;
 
+    if (location.pathname !== lastTrackedPathname) {
+      handleConversationRouteChange(location.pathname);
+      return;
+    }
+
+    if (Date.now() < navigationSuppressUntil) {
+      rememberExistingAssistantMessages({ includeStreamingLatest: isPlatformStreaming() });
+      return;
+    }
+
     const messages = getAssistantMessages();
+    const isScrollVirtualization = isTopScrollVirtualizationMount(messages);
     const latest = messages[messages.length - 1];
     if (!latest) {
       setAutoStatus("No assistant", "Không tìm thấy message assistant.");
       return;
     }
 
+    // Mark any earlier assistant messages in DOM as historical so virtualized mounts never trigger
+    for (let i = 0; i < messages.length - 1; i++) {
+      if (!knownAssistantMessages.has(messages[i])) {
+        markAssistantProcessed(messages[i]);
+      }
+    }
+
+    if (
+      isScrollVirtualization &&
+      !liveObservedAssistantMessages.has(latest) &&
+      !isPlatformStreaming()
+    ) {
+      for (const msg of messages) {
+        markAssistantProcessed(msg);
+        if (!msg.dataset.clsAutoProcessed) {
+          msg.dataset.clsAutoProcessed = "done";
+        }
+      }
+      pendingAutoMessages.clear();
+      return;
+    }
+
+    if (isAssistantAlreadyProcessed(latest)) {
+      markAssistantProcessed(latest);
+      if (!latest.dataset.clsAutoProcessed) {
+        latest.dataset.clsAutoProcessed = "done";
+      }
+      return;
+    }
+
     if (!knownAssistantMessages.has(latest)) {
+      if (isHistoricalScrollMount(latest)) {
+        markAssistantProcessed(latest);
+        latest.dataset.clsAutoProcessed = "done";
+        return;
+      }
       knownAssistantMessages.add(latest);
+      liveObservedAssistantMessages.add(latest);
+      const turnNum = extractTurnNumber(latest);
+      if (turnNum > highestSeenTurnNumber) highestSeenTurnNumber = turnNum;
       pendingAutoMessages.clear();
       pendingAutoMessages.add(latest);
       setAutoStatus("New reply", "Đã nhận diện phản hồi assistant mới.");
@@ -1950,7 +2416,10 @@ ls -la
     }
 
     const state = latest.dataset.clsAutoProcessed;
-    if (state === "done" || state === "multiple") return;
+    if (state === "done" || state === "multiple") {
+      markAssistantProcessed(latest);
+      return;
+    }
 
     const blocks = getShellExecBlocks(latest);
     if (!blocks.length) return;
@@ -1996,7 +2465,7 @@ ls -la
     return attached.filter((el) => {
       if (
         el.classList.contains("cls-output") ||
-        el.closest(".cls-output, .cls-bar, #cls-floating-pill, .cls-output-wrapper, .ds-think-content, [class*='think-content'], [class*='thinking-content'], [class*='reasoning-content']")
+        el.closest(".cls-output, .cls-bar, #cls-floating-pill, .cls-output-wrapper, .thinking-chain-container, .ds-think-content, [class*='think-content'], [class*='thinking-content'], [class*='reasoning-content']")
       )
         return false;
       const codeEl = getCodeElement(el);
@@ -2037,12 +2506,27 @@ ls -la
       setAutoStatus("No new reply", "Không có message mới phù hợp để chạy.");
       return;
     }
-    if (["done", "multiple"].includes(message.dataset.clsAutoProcessed)) return;
+    if (isHistoricalScrollMount(message)) {
+      markAssistantProcessed(message);
+      message.dataset.clsAutoProcessed = "done";
+      setAutoStatus("Ready", "Bỏ qua tin nhắn lịch sử khi cuộn.");
+      return;
+    }
+    if (isAssistantAlreadyProcessed(message)) {
+      markAssistantProcessed(message);
+      message.dataset.clsAutoProcessed = "done";
+      setAutoStatus("Ready", "Tin nhắn đã được xử lý trước đó.");
+      return;
+    }
+    if (["done", "multiple"].includes(message.dataset.clsAutoProcessed)) {
+      markAssistantProcessed(message);
+      return;
+    }
 
     autoRunProcessing = true;
     try {
       const nodes = message.querySelectorAll(
-        '[data-code-block-source="true"], .scriptor-component-code-block, .scriptor-codeblock-virtualized, pre:not(.cls-output), .cm-editor, .monaco-editor'
+        '[data-code-block-source="true"], .scriptor-component-code-block, .scriptor-codeblock-virtualized, .app-code[data-code-view], pre:not(.cls-output), .cm-editor, .monaco-editor'
       );
       for (const node of nodes) attachToPre(node, false);
 
@@ -2065,6 +2549,7 @@ ls -la
           return;
         }
         message.dataset.clsAutoProcessed = "no-shell";
+        markAssistantProcessed(message);
         setAutoStatus("No shell block", "Không nhận diện được block shell-exec.");
         return;
       }
@@ -2072,6 +2557,7 @@ ls -la
 
       if (shellBlocks.length > 1) {
         message.dataset.clsAutoProcessed = "multiple";
+        markAssistantProcessed(message);
         setAutoStatus("Multiple blocks", "Có nhiều block shell-exec; bỏ qua auto-run.");
         return;
       }
@@ -2094,12 +2580,22 @@ ls -la
       const blockState = preEl.dataset.clsAutoRunState;
       if (["manual", "done", "running"].includes(blockState)) {
         message.dataset.clsAutoProcessed = "done";
+        markAssistantProcessed(message);
         return;
       }
 
       const cmdText = extractCodeText(preEl, codeEl).trim();
       const tier = classifyCommandTier(cmdText);
       const mode = getEffectivePermissionMode();
+
+      const cmdKey = getCommandTrackingKey(message, cmdText);
+      if (!liveObservedAssistantMessages.has(message) && cmdKey && processedCommandKeys.has(cmdKey)) {
+        preEl.dataset.clsAutoRunState = "done";
+        message.dataset.clsAutoProcessed = "done";
+        markAssistantProcessed(message);
+        setAutoStatus("Ready", "Lệnh trong lượt này đã được xử lý trước đó.");
+        return;
+      }
 
       const allowedByMode =
         mode === "full-auto" ||
@@ -2108,6 +2604,7 @@ ls -la
 
       if (!allowedByMode) {
         message.dataset.clsAutoProcessed = "done";
+        markAssistantProcessed(message);
         const neededMode = tier === "auto-edit" ? "Auto-Edit" : "Full-Auto";
         setAutoStatus("Approval needed", `Chế độ hiện tại (${mode}) yêu cầu bấm Run thủ công cho lệnh ${tier} (hoặc chuyển sang ${neededMode}).`);
         return;
@@ -2128,6 +2625,7 @@ ls -la
       }
 
       message.dataset.clsAutoProcessed = "done";
+      markAssistantProcessed(message);
       consecutiveAutoRuns += 1;
       updatePillUI();
       const modeLabel = PERMISSION_MODES.find((m) => m.value === mode)?.short || mode;
@@ -2139,7 +2637,7 @@ ls -la
     }
   }
 
-  let lastVirtualizedTurnCount = 0;
+  let lastVirtualizationKey = "";
   const prunedTurnFragments = new WeakMap();
 
   function getConversationTurnElements() {
@@ -2155,8 +2653,17 @@ ls -la
       raw = [...document.querySelectorAll('[data-message-author-role], [class*="message-item"], [class*="chat-message"]')];
     } else if (PLATFORM === "copilot") {
       raw = [...document.querySelectorAll('[data-testid="user-message"], [data-testid="copilot-message-reply-div"], [data-testid="copilot-message-div"]')];
+    } else if (PLATFORM === "zai") {
+      const root = document.getElementById("messages-container") || document;
+      raw = [...root.querySelectorAll(".user-message, .chat-markdown")].filter(
+        (el) => !el.closest(".thinking-chain-container")
+      );
     } else {
-      raw = [...document.querySelectorAll('[data-thread-find-target="conversation"] [data-message-author-role], [data-turn-key]')];
+      const conversation = document.querySelector('[data-thread-find-target="conversation"]') || document;
+      raw = [...conversation.querySelectorAll('article[data-testid^="conversation-turn-"], [data-turn-key], [data-message-author-role]')];
+      if (!raw.length) {
+        raw = [...conversation.querySelectorAll("[data-chatgpt-search-unit-key]")];
+      }
     }
 
     const filtered = raw.filter((el) => !el.closest("#cls-floating-pill, .cls-root-popover"));
@@ -2220,11 +2727,12 @@ ls -la
   function optimizeLongConversationDom() {
     const turns = getConversationTurnElements();
     const streaming = isPlatformStreaming();
+    const virtualizationKey = `${turns.length}:${streaming ? 1 : 0}`;
 
-    if (turns.length !== lastVirtualizedTurnCount) {
-      lastVirtualizedTurnCount = turns.length;
-      const keepFullTail = PLATFORM === "gemini" ? 4 : 6;
-      const keepOffscreenTail = PLATFORM === "gemini" ? 8 : 12;
+    if (virtualizationKey !== lastVirtualizationKey) {
+      lastVirtualizationKey = virtualizationKey;
+      const keepFullTail = 4;
+      const keepOffscreenTail = 8;
       const offscreenCutoff = Math.max(0, turns.length - keepFullTail);
       const pruneCutoff = Math.max(0, turns.length - keepOffscreenTail);
 
@@ -2261,8 +2769,8 @@ ls -la
 
   function scanAndMaybeAutoRun(isInitialScan = false) {
     const selector = isInitialScan
-      ? '[data-code-block-source="true"], .scriptor-component-code-block, .scriptor-codeblock-virtualized, pre:not(.cls-output), .cm-editor, .monaco-editor'
-      : '[data-code-block-source="true"]:not([data-cls-attached="1"]), .scriptor-component-code-block:not([data-cls-attached="1"]), .scriptor-codeblock-virtualized:not([data-cls-attached="1"]), pre:not(.cls-output):not([data-cls-attached="1"]), .cm-editor:not([data-cls-attached="1"]), .monaco-editor:not([data-cls-attached="1"])';
+      ? '[data-code-block-source="true"], .scriptor-component-code-block, .scriptor-codeblock-virtualized, .app-code[data-code-view], pre:not(.cls-output), .cm-editor, .monaco-editor'
+      : '[data-code-block-source="true"]:not([data-cls-attached="1"]), .scriptor-component-code-block:not([data-cls-attached="1"]), .scriptor-codeblock-virtualized:not([data-cls-attached="1"]), .app-code[data-code-view]:not([data-cls-attached="1"]), pre:not(.cls-output):not([data-cls-attached="1"]), .cm-editor:not([data-cls-attached="1"]), .monaco-editor:not([data-cls-attached="1"])';
 
     let scanRoots = [document];
     if (!isInitialScan) {
@@ -2437,6 +2945,11 @@ ls -la
       nodes = [...document.querySelectorAll('[class*="user-message"], [class*="UserMessage"], [class*="ai-message"], [class*="aiMessage"], [class*="assistant-message"]')];
     } else if (PLATFORM === "copilot") {
       nodes = [...document.querySelectorAll('[data-testid="user-message"], [data-content="user-message"], [data-testid="copilot-message-reply-div"], [data-testid="copilot-message-div"]')];
+    } else if (PLATFORM === "zai") {
+      const root = document.getElementById("messages-container") || document;
+      nodes = [...root.querySelectorAll(".user-message, .chat-markdown")].filter(
+        (el) => !el.closest(".thinking-chain-container")
+      );
     } else {
       const conversation = document.querySelector('[data-thread-find-target="conversation"]') || document;
       nodes = [...conversation.querySelectorAll("[data-message-author-role]")];
@@ -3038,22 +3551,48 @@ ls -la
       return Boolean(el?.closest?.("#cls-floating-pill, .cls-bar, .cls-output-wrapper, .cls-root-popover, .cls-pruned-placeholder"));
     };
 
+    const recordUserScroll = () => {
+      lastUserScrollAt = Date.now();
+    };
+    const recordUserInteraction = (e) => {
+      if (e.type === "keydown") {
+        if (["PageUp", "PageDown", "Home", "End", "ArrowUp", "ArrowDown"].includes(e.key)) {
+          lastUserScrollAt = Date.now();
+          return;
+        }
+        if (e.key === "Enter" && !e.shiftKey) {
+          const target = e.target;
+          if (target?.matches?.('#prompt-textarea, textarea, [contenteditable="true"]')) {
+            lastUserPromptAt = Date.now();
+          }
+        }
+        return;
+      }
+      if (e.type === "pointerdown") {
+        const target = e.target;
+        const sendBtn = target?.closest?.(
+          'button[data-testid="send-button"], button[aria-label*="Send" i], button[aria-label*="Gửi" i], button[title*="Send" i], button#chat-send-btn'
+        );
+        if (sendBtn) {
+          lastUserPromptAt = Date.now();
+        } else if (!target?.closest?.("#cls-floating-pill, .cls-bar, form")) {
+          lastUserScrollAt = Date.now();
+        }
+      }
+    };
+    window.addEventListener("wheel", recordUserScroll, { passive: true, capture: true });
+    window.addEventListener("touchmove", recordUserScroll, { passive: true, capture: true });
+    document.addEventListener("keydown", recordUserInteraction, { passive: true, capture: true });
+    document.addEventListener("pointerdown", recordUserInteraction, { passive: true, capture: true });
+
     const observer = new MutationObserver((mutations) => {
       const pathChanged = location.pathname !== lastPathname;
       if (!pathChanged && mutations.every((m) => isExtensionOwnNode(m.target))) {
         return;
       }
-      if (pathChanged) {
+      if (pathChanged || location.pathname !== lastTrackedPathname) {
         lastPathname = location.pathname;
-        lastVirtualizedTurnCount = 0;
-        lastLocalActivityChars = 0;
-        consecutiveAutoRuns = 0;
-        knownAssistantMessages = new WeakSet();
-        pendingAutoMessages.clear();
-        clearTimeout(autoRunTimer);
-        autoRunTimer = null;
-        rememberExistingAssistantMessages({ includeStreamingLatest: true });
-        refreshConversationContextStats(0, true);
+        handleConversationRouteChange(location.pathname);
       }
       if (timer) clearTimeout(timer);
       const debounceMs = isPlatformStreaming() ? 800 : 350;
