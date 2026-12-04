@@ -1058,7 +1058,7 @@ ls -la
     }
 
     if (PLATFORM === "zai" && platformCodeBlock) {
-      const labelEl = platformCodeBlock.querySelector(":scope>div.absolute");
+      const labelEl = platformCodeBlock.querySelector(":scope>div.absolute.pl-2.py-1");
       const label = (labelEl?.textContent || "").trim().toLowerCase();
       if (SUPPORTED_LANGS.has(label)) return label;
       if (label && !GENERIC_CODE_HEADERS.has(label)) return "";
@@ -2538,7 +2538,6 @@ ls -la
           return;
         }
         message.dataset.clsAutoProcessed = "no-shell";
-        markAssistantProcessed(message);
         setAutoStatus("No shell block", "Không nhận diện được block shell-exec.");
         return;
       }
