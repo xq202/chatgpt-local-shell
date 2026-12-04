@@ -19,3 +19,6 @@ archive/
 .DS_Store
 Thumbs.db
 tsconfig.tsbuildinfo
+
+# Saved view-source DOM references (z.ai / ptero)
+view-source_*.html

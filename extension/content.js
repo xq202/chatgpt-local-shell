@@ -2354,7 +2354,7 @@ ls -la
     clearTimeout(autoRunTimer);
     autoRunTimer = null;
     navigationSuppressUntil = Date.now() + 1500;
-    rememberExistingAssistantMessages({ includeStreamingLatest: false });
+    rememberExistingAssistantMessages({ includeStreamingLatest: isPlatformStreaming() });
     refreshConversationContextStats(0, true);
   }
 
