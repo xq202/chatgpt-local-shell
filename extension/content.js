@@ -1067,6 +1067,15 @@ ls -la
       const infoLabel = (infoEl?.textContent || "").trim().toLowerCase();
       if (SUPPORTED_LANGS.has(infoLabel)) return infoLabel;
       if (GENERIC_CODE_HEADERS.has(infoLabel)) sawGenericHeader = true;
+      if (infoLabel) return "";
+    }
+
+    if (PLATFORM === "zai" && platformCodeBlock) {
+      const labelEl = platformCodeBlock.querySelector(":scope>div.absolute");
+      const label = (labelEl?.textContent || "").trim().toLowerCase();
+      if (SUPPORTED_LANGS.has(label)) return label;
+      if (label && !GENERIC_CODE_HEADERS.has(label)) return "";
+      if (label) sawGenericHeader = true;
     }
 
     if (PLATFORM === "deepseek" && platformCodeBlock) {
@@ -1201,15 +1210,16 @@ ls -la
       if (sawGenericHeader && !copilotSawMisdetectedHtml) return "bash";
     }
 
-    if (PLATFORM === "zai") {
+    if (PLATFORM === "zai" || PLATFORM === "ptero") {
       const codeText = extractCodeText(preEl, codeEl);
-      if (looksLikeShellCommand(codeText)) {
+      const hasProgConstructs = /^\s*(def\s|class\s|import\s|from\s+\S+\s+import\s|function\s|const\s|package\s|#include|using\s)/m.test(codeText);
+      if (!hasProgConstructs && looksLikeShellCommand(codeText)) {
         return "shell-exec";
       }
       if (sawGenericHeader) return "bash";
     }
 
-    if (PLATFORM === "ptero") {
+    if (PLATFORM === "ptero-legacy") {
       const codeText = extractCodeText(preEl, codeEl);
       if (looksLikeShellCommand(codeText)) {
         return "shell-exec";
