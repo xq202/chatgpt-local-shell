@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "ChatGPT + Gemini + DeepSeek + Qwen + Copilot + Z.ai + Ptero Local Shell",
-  "version": "1.6.3",
+  "version": "1.6.4",
   "description": "Run shell-exec code blocks from ChatGPT, Gemini, DeepSeek, Qwen, Copilot, Z.ai, and Ptero on your local machine.",
   "permissions": [
     "storage"

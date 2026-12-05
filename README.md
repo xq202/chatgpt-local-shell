@@ -1,10 +1,10 @@
-# ⚡ ChatGPT + Gemini + DeepSeek + Qwen + Copilot + Z.ai + Ptero Local Shell (Codex Bridge) v1.6.3
+# ⚡ ChatGPT + Gemini + DeepSeek + Qwen + Copilot + Z.ai + Ptero Local Shell (Codex Bridge) v1.6.4
 
 > Cầu nối an toàn và hiệu năng cao cho phép **ChatGPT, Google Gemini, DeepSeek, Qwen Chat, Microsoft Copilot, Z.ai và Ptero Web** thực thi các lệnh bash/shell trực tiếp trên máy tính của bạn (tương tự OpenAI Codex / Claude Computer Use), đồng thời tự động nhận diện và gửi lại kết quả terminal cho AI tiếp tục công việc.
 
 ---
 
-## 🌟 Tính Năng Nổi Bật (v1.6.3)
+## 🌟 Tính Năng Nổi Bật (v1.6.4)
 
 - **Web Dashboard Trực Quan**: Truy cập `http://127.0.0.1:19888` để xem trạng thái runner, cấu hình, lịch sử thực thi lệnh và test lệnh tương tác.
 - **Dừng Lệnh Linh Hoạt (Cancel / Kill Process)**: Hỗ trợ nút **"Dừng"** ngay trên giao diện code block của ChatGPT, Gemini, DeepSeek, Qwen, Copilot, Z.ai hoặc Ptero khi lệnh chạy quá lâu hoặc bị treo, kèm nút **`Stop` / `Stop (N)`** ngay trên thanh nổi để hủy nhanh toàn bộ tiến trình đang chạy.
@@ -97,7 +97,7 @@ start.bat stop       :: Dừng server
 Server sẽ in ra thông tin:
 ```text
 ======================================================
-🚀 [chatgpt-local-shell v1.6.3] Runner started!
+🚀 [chatgpt-local-shell v1.6.4] Runner started!
 🌐 Dashboard:    http://127.0.0.1:19888
 📂 Allowed Root: /home/username/Projects
 🔑 Auth Token:   fef03a72472020dd841a4093de4e2928c1cc013c9c0de700

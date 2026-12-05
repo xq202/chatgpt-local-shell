@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.6.4] - 2026-12-05
+
+### Changed
+- **Modularized `scripts/cls-file`**: Split monolithic CLI into thin dispatcher plus `src/shared/paths.ts` and `src/cls-file/` (`path-guard.ts`, `snapshots.ts`, `diagnostics.ts`, `read-search.ts`, `edit-ops.ts`).
+- **Modularized `server.ts`**: Split monolithic server into thin 15-line entry point plus `src/shared/prompt.ts` and `src/server/` (`config.ts`, `security.ts`, `guards.ts`, `sessions.ts`, `output.ts`, `context.ts`, `dashboard.ts`, `router.ts`, `routes/checkpoint.ts`, `routes/exec.ts`).
+- **TypeScript ESM Extension Build (`bun run build:ext`)**: Migrated `extension/` scripts into typed modules under `src/extension/` (`shared/config.ts`, `background.ts`, `popup.ts`, and 11 DAG modules under `src/extension/content/`), extracted `extension/popup.css`, consolidated 7-platform selector maps in `platforms.ts`, and added `scripts/build-extension.ts` to emit classic MV3 bundles (`extension/content.js`, `extension/popup.js`, `extension/background.js`).
+- **Domain-split Test Suite & Docs**: Split tests into `tests/helpers/test-server.ts` (dynamic-port isolation), `tests/server-core.test.ts`, `tests/server-session-context.test.ts`, `tests/cls-file.test.ts`, and `tests/extension-permissions.test.ts` (direct TS import); updated `tsconfig.json`, `AGENTS.md`, and `README.md`.
+
 ## [1.6.3] - 2026-12-05
 
 ### Added
@@ -134,7 +142,8 @@ HTTP server, enabling agentic terminal workflows with strict guardrails.
 ### Tests
 - 19 integration tests covering auth, CORS, session persistence, `cls-file` operations, post-edit diagnostics, output truncation, turn checkpoint/rollback, and Context Manager endpoints.
 
-[Unreleased]: https://github.com/xq202/chatgpt-local-shell/compare/v1.6.3...HEAD
+[Unreleased]: https://github.com/xq202/chatgpt-local-shell/compare/v1.6.4...HEAD
+[1.6.4]: https://github.com/xq202/chatgpt-local-shell/compare/v1.6.3...v1.6.4
 [1.6.3]: https://github.com/xq202/chatgpt-local-shell/compare/v1.6.2...v1.6.3
 [1.6.2]: https://github.com/xq202/chatgpt-local-shell/compare/v1.6.1...v1.6.2
 [1.6.1]: https://github.com/xq202/chatgpt-local-shell/compare/v1.6.0...v1.6.1
