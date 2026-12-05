@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.6.5] - 2026-12-05
+
+### Security
+- **Child environment token stripping & `Content-Type` enforcement**: Stripped `SHELL_RUNNER_TOKEN` and `CLS_STATE_DIR` from `Bun.spawn` child environments in `src/server/routes/exec.ts`, and required `application/json` (`415 Unsupported Media Type`) on `POST /exec` and `POST /cancel`.
+- **Hardened server shell guards & config**: Fixed single-quote literal backslash and double-quote escape handling in `src/server/guards.ts`, fixed `git` global value-flag subcommand detection (`-C`, `-c`, `--git-dir`, etc.), expanded `DANGEROUS_PATTERNS` (`rm -rf ~`, `rm -rf /*`, `--no-preserve-root`, split `-r -f`), scoped `hasExplicitStdin` and `precededByPipe` checks per segment, added TTY guards for DB shells (`sqlite3`, `psql`, `mysql`), container `-it` sessions (`docker`, `podman`, `kubectl`), and REPL flags (`python -q`, `node -q`, `php -a`), validated `PORT` via `resolvePort()`, tightened `0o600` on existing token files, and tracked `pendingKillTimers` cleanup across `/cancel` and process exit.
+
+### Fixed
+- **Robust DOM pruning (`src/extension/content/pruning.ts`)**: Replaced length-only `virtualizationKey` with DOM node UID (`WeakMap`) + semantic turn ID signature, added `isTurnProtectedFromPruning()` (viewport margin, focus, selection, hover, and actively running command protection), paused pruning while scrolling upward to read history (`readingHistoryMode` + `PRUNE_SCROLL_IDLE_MS`), triggered automatic re-checks on streaming finish and SPA/session route changes, ensured idempotent `Mở lại` restoration with auto-run guard flags, and unified `getConversationChars()` accounting across pruned outer containers (`article` on ChatGPT, `.conversation-container` on Gemini).
+- **Tests**: Added `tests/server-guards.test.ts`, HTTP security regression tests in `tests/server-core.test.ts`, and 8 `happy-dom` DOM pruning matrix tests in `tests/extension-pruning.test.ts` (52/52 passing).
+
 ## [1.6.4] - 2026-12-05
 
 ### Changed
@@ -142,7 +152,8 @@ HTTP server, enabling agentic terminal workflows with strict guardrails.
 ### Tests
 - 19 integration tests covering auth, CORS, session persistence, `cls-file` operations, post-edit diagnostics, output truncation, turn checkpoint/rollback, and Context Manager endpoints.
 
-[Unreleased]: https://github.com/xq202/chatgpt-local-shell/compare/v1.6.4...HEAD
+[Unreleased]: https://github.com/xq202/chatgpt-local-shell/compare/v1.6.5...HEAD
+[1.6.5]: https://github.com/xq202/chatgpt-local-shell/compare/v1.6.4...v1.6.5
 [1.6.4]: https://github.com/xq202/chatgpt-local-shell/compare/v1.6.3...v1.6.4
 [1.6.3]: https://github.com/xq202/chatgpt-local-shell/compare/v1.6.2...v1.6.3
 [1.6.2]: https://github.com/xq202/chatgpt-local-shell/compare/v1.6.1...v1.6.2

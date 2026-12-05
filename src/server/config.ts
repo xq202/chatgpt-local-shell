@@ -12,7 +12,7 @@ export function resolvePort(raw = process.env.PORT): number {
   return parsed;
 }
 
-export const VERSION = "1.6.4";
+export const VERSION = "1.6.5";
 export const HOST = process.env.HOST || "127.0.0.1";
 export const PORT = resolvePort();
 export const STATE_DIR = process.env.CLS_STATE_DIR?.trim()
