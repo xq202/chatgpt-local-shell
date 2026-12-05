@@ -317,4 +317,45 @@ describe("ChatGPT Local Shell Runner Server — Core", () => {
     expect(Array.isArray(data)).toBe(true);
     expect(data.length).toBeGreaterThan(0);
   });
+
+  test("POST /exec should strip SHELL_RUNNER_TOKEN and CLS_STATE_DIR from child env", async () => {
+    const res = await fetch(`${server.baseUrl}/exec`, {
+      method: "POST",
+      headers: server.authHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify({
+        command: 'printf "tok=[%s] state=[%s]" "${SHELL_RUNNER_TOKEN:-}" "${CLS_STATE_DIR:-}"',
+      }),
+    });
+    expect(res.status).toBe(200);
+    const data = await res.json();
+    expect(data.ok).toBe(true);
+    expect(data.stdout).toBe("tok=[] state=[]");
+  });
+
+  test("POST /exec and POST /cancel should require application/json Content-Type", async () => {
+    for (const endpoint of ["/exec", "/cancel"]) {
+      const res = await fetch(`${server.baseUrl}${endpoint}`, {
+        method: "POST",
+        headers: server.authHeaders({ "Content-Type": "text/plain" }),
+        body: JSON.stringify({ command: "echo blocked" }),
+      });
+      expect(res.status).toBe(415);
+      const data = await res.json();
+      expect(data.ok).toBe(false);
+    }
+  });
+
+  test("POST /exec should enforce TTY guard through quotes and git global flags", async () => {
+    for (const command of ["echo 'a\\' && vim x", 'echo "ok\\\\" && git -C . commit']) {
+      const res = await fetch(`${server.baseUrl}/exec`, {
+        method: "POST",
+        headers: server.authHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify({ command }),
+      });
+      expect(res.status).toBe(422);
+      const data = await res.json();
+      expect(data.ok).toBe(false);
+      expect(data.isInteractiveBlocked).toBe(true);
+    }
+  });
 });

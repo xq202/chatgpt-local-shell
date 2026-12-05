@@ -3,9 +3,18 @@ import * as path from "node:path";
 import * as os from "node:os";
 import * as crypto from "node:crypto";
 
+export function resolvePort(raw = process.env.PORT): number {
+  const trimmed = raw?.trim();
+  const parsed = trimmed ? Number(trimmed) : 19888;
+  if (!Number.isInteger(parsed) || parsed < 1 || parsed > 65535) {
+    throw new Error(`Invalid PORT configuration: ${raw}`);
+  }
+  return parsed;
+}
+
 export const VERSION = "1.6.4";
 export const HOST = process.env.HOST || "127.0.0.1";
-export const PORT = Number(process.env.PORT || 19888);
+export const PORT = resolvePort();
 export const STATE_DIR = process.env.CLS_STATE_DIR?.trim()
   ? path.resolve(process.env.CLS_STATE_DIR.trim())
   : path.join(os.homedir(), ".chatgpt-local-shell");
@@ -105,6 +114,12 @@ export function getOrCreateToken(): string {
     const tokenFile = path.join(dir, "token");
     try {
       if (fs.existsSync(tokenFile)) {
+        try {
+          const mode = fs.statSync(tokenFile).mode & 0o777;
+          if ((mode & 0o077) !== 0) {
+            fs.chmodSync(tokenFile, 0o600);
+          }
+        } catch {}
         const existing = fs.readFileSync(tokenFile, "utf-8").trim();
         if (existing) return existing;
       }
@@ -115,6 +130,7 @@ export function getOrCreateToken(): string {
     } catch {}
   }
 
+  console.warn("[Runner] Warning: Failed to persist auth token to disk; using ephemeral token for this run.");
   return crypto.randomBytes(24).toString("hex");
 }
 

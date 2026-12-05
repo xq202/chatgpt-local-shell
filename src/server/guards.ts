@@ -2,15 +2,81 @@ import * as path from "node:path";
 
 // Dangerous command patterns prevention
 export const DANGEROUS_PATTERNS = [
-  /rm\s+(-[a-zA-Z]*r[a-zA-Z]*f|-[a-zA-Z]*f[a-zA-Z]*r)\s+(\/|~\/|\$HOME\/?)\s*($|[;&|])/i,
+  /rm\s+(-[a-zA-Z]*r[a-zA-Z]*f|-[a-zA-Z]*f[a-zA-Z]*r)\s+(?:--no-preserve-root\s+)?(\/\*?|~\/?\*?|\$(?:\{?HOME\}?)\/?\*?)(?:\s+--no-preserve-root)?\s*($|[;&|])/i,
   /:\(\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;\s*:/, // Fork bomb
   /mkfs(\.[a-z0-9]+)?\s+\/dev\//i,
   /dd\s+if=.*of=\/dev\/(sd[a-z]|nvme[0-9]n[0-9]|hd[a-z])/i,
   />\s*\/dev\/(sd[a-z]|nvme[0-9]n[0-9]|hd[a-z])/i,
 ];
 
+const DANGEROUS_RM_TARGETS = new Set([
+  "/",
+  "/*",
+  "~",
+  "~/",
+  "~/*",
+  "$HOME",
+  "$HOME/",
+  "$HOME/*",
+  "${HOME}",
+  "${HOME}/",
+  "${HOME}/*",
+]);
+
+function isDangerousRmSegment(seg: string): boolean {
+  const rawTokens = tokenizeSegment(seg);
+  let idx = 0;
+  while (idx < rawTokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(rawTokens[idx])) {
+    idx++;
+  }
+  const tokens = rawTokens.slice(idx);
+  if (tokens.length === 0) return false;
+
+  // Strip optional leading sudo + flags
+  let cmdIdx = 0;
+  if (path.basename(tokens[0]) === "sudo") {
+    cmdIdx = 1;
+    while (cmdIdx < tokens.length && tokens[cmdIdx].startsWith("-")) {
+      cmdIdx++;
+    }
+  }
+  if (cmdIdx >= tokens.length || path.basename(tokens[cmdIdx]) !== "rm") {
+    return false;
+  }
+
+  let hasRecursive = false;
+  let hasForce = false;
+  let hasDangerousTarget = false;
+  let endOfFlags = false;
+
+  for (const arg of tokens.slice(cmdIdx + 1)) {
+    if (!endOfFlags && arg === "--") {
+      endOfFlags = true;
+      continue;
+    }
+    if (!endOfFlags && arg.startsWith("-")) {
+      if (arg === "--recursive") hasRecursive = true;
+      else if (arg === "--force") hasForce = true;
+      else if (!arg.startsWith("--")) {
+        if (arg.includes("r") || arg.includes("R")) hasRecursive = true;
+        if (arg.includes("f")) hasForce = true;
+      }
+      continue;
+    }
+    if (DANGEROUS_RM_TARGETS.has(arg)) {
+      hasDangerousTarget = true;
+    }
+  }
+
+  return hasRecursive && hasForce && hasDangerousTarget;
+}
+
 export function isCommandDangerous(cmd: string): boolean {
-  return DANGEROUS_PATTERNS.some((pattern) => pattern.test(cmd.trim()));
+  const trimmed = cmd.trim();
+  if (DANGEROUS_PATTERNS.some((pattern) => pattern.test(trimmed))) {
+    return true;
+  }
+  return splitShellSegments(trimmed).some((seg) => isDangerousRmSegment(seg));
 }
 
 export interface InteractiveGuardResult {
@@ -20,19 +86,44 @@ export interface InteractiveGuardResult {
   suggestion?: string;
 }
 
-export function splitShellSegments(cmd: string): string[] {
+export interface ShellSegmentEntry {
+  segment: string;
+  precededByPipe: boolean;
+}
+
+export function splitShellSegmentsWithOps(cmd: string): ShellSegmentEntry[] {
   // Split top-level command segments on &&, ||, ;, |, or newlines (outside quotes)
-  const segments: string[] = [];
+  const entries: ShellSegmentEntry[] = [];
   let current = "";
   let quote: "'" | '"' | null = null;
+  let precededByPipe = false;
+
+  const pushSegment = (nextPrecededByPipe: boolean) => {
+    const trimmed = current.trim();
+    if (trimmed) {
+      entries.push({ segment: trimmed, precededByPipe });
+    }
+    current = "";
+    precededByPipe = nextPrecededByPipe;
+  };
+
   for (let i = 0; i < cmd.length; i++) {
     const ch = cmd[i];
-    const prev = i > 0 ? cmd[i - 1] : "";
     if (quote) {
-      current += ch;
-      if (ch === quote && prev !== "\\") {
+      if (ch === "\\" && quote === '"' && i + 1 < cmd.length) {
+        current += ch + cmd[i + 1];
+        i++;
+        continue;
+      }
+      if (ch === quote) {
         quote = null;
       }
+      current += ch;
+      continue;
+    }
+    if (ch === "\\" && i + 1 < cmd.length) {
+      current += ch + cmd[i + 1];
+      i++;
       continue;
     }
     if (ch === "'" || ch === '"') {
@@ -41,25 +132,29 @@ export function splitShellSegments(cmd: string): string[] {
       continue;
     }
     if (ch === "\n" || ch === ";") {
-      if (current.trim()) segments.push(current.trim());
-      current = "";
+      pushSegment(false);
       continue;
     }
     if ((ch === "&" && cmd[i + 1] === "&") || (ch === "|" && cmd[i + 1] === "|")) {
-      if (current.trim()) segments.push(current.trim());
-      current = "";
+      pushSegment(false);
       i++;
       continue;
     }
     if (ch === "|") {
-      if (current.trim()) segments.push(current.trim());
-      current = "";
+      pushSegment(true);
       continue;
     }
     current += ch;
   }
-  if (current.trim()) segments.push(current.trim());
-  return segments;
+  const trimmed = current.trim();
+  if (trimmed) {
+    entries.push({ segment: trimmed, precededByPipe });
+  }
+  return entries;
+}
+
+export function splitShellSegments(cmd: string): string[] {
+  return splitShellSegmentsWithOps(cmd).map((entry) => entry.segment);
 }
 
 export function tokenizeSegment(segment: string): string[] {
@@ -68,13 +163,25 @@ export function tokenizeSegment(segment: string): string[] {
   let quote: "'" | '"' | null = null;
   for (let i = 0; i < segment.length; i++) {
     const ch = segment[i];
-    const prev = i > 0 ? segment[i - 1] : "";
     if (quote) {
-      if (ch === quote && prev !== "\\") {
+      if (ch === "\\" && quote === '"' && i + 1 < segment.length) {
+        const next = segment[i + 1];
+        if (next === '"' || next === "\\" || next === "$" || next === "`") {
+          current += next;
+          i++;
+          continue;
+        }
+      }
+      if (ch === quote) {
         quote = null;
       } else {
         current += ch;
       }
+      continue;
+    }
+    if (ch === "\\" && i + 1 < segment.length) {
+      current += segment[i + 1];
+      i++;
       continue;
     }
     if (ch === "'" || ch === '"') {
@@ -94,13 +201,69 @@ export function tokenizeSegment(segment: string): string[] {
   return tokens;
 }
 
+function segmentHasExplicitStdin(seg: string): boolean {
+  let outsideQuotes = "";
+  let quote: "'" | '"' | null = null;
+  for (let i = 0; i < seg.length; i++) {
+    const ch = seg[i];
+    if (quote) {
+      if (ch === "\\" && quote === '"' && i + 1 < seg.length) {
+        i++;
+        continue;
+      }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === "\\" && i + 1 < seg.length) {
+      i++;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      outsideQuotes += " ";
+      continue;
+    }
+    outsideQuotes += ch;
+  }
+  return /<<-?\s*\S+|<<<|(?:^|\s)<\s*\S+/.test(outsideQuotes);
+}
+
+const GIT_VALUE_GLOBAL_FLAGS = new Set([
+  "-C",
+  "-c",
+  "--git-dir",
+  "--work-tree",
+  "--namespace",
+  "--exec-path",
+  "--super-prefix",
+  "--config-env",
+  "--list-cmds",
+]);
+
+const PYTHON_REPL_ONLY_FLAGS = new Set([
+  "-q",
+  "--quiet",
+  "-i",
+  "-B",
+  "-u",
+  "-O",
+  "-OO",
+  "-s",
+  "-E",
+  "-S",
+  "-v",
+]);
+
+const NODE_REPL_ONLY_FLAGS = new Set(["-q", "--quiet", "-i", "--interactive", "--no-warnings"]);
+
 export function checkInteractiveCommand(cmd: string): InteractiveGuardResult {
-  // If heredoc or input redirection is used, stdin is explicitly fed
-  const hasExplicitStdin = /<<-?\s*['"]?[a-zA-Z0-9_]+['"]?|<<<|\s<\s*\S+/.test(cmd);
-  const segments = splitShellSegments(cmd);
+  const segments = splitShellSegmentsWithOps(cmd);
 
   for (let segIdx = 0; segIdx < segments.length; segIdx++) {
-    const seg = segments[segIdx];
+    const { segment: seg, precededByPipe } = segments[segIdx];
+    const hasExplicitStdin = segmentHasExplicitStdin(seg);
+    const hasPipeIn = precededByPipe;
+
     const rawTokens = tokenizeSegment(seg);
     // Strip leading VAR=val env assignments
     let idx = 0;
@@ -112,7 +275,6 @@ export function checkInteractiveCommand(cmd: string): InteractiveGuardResult {
 
     const bin = path.basename(tokens[0]);
     const args = tokens.slice(1);
-    const hasPipeIn = segIdx > 0 && cmd.includes("|");
 
     // 1. Interactive terminal editors & TUI monitors
     const tuiEditors = new Set(["vim", "vi", "nvim", "nano", "emacs", "pico", "joe", "micro"]);
@@ -185,13 +347,24 @@ export function checkInteractiveCommand(cmd: string): InteractiveGuardResult {
       };
     }
 
-    // 5. Bare language REPLs (python, node, bun, irb, php, lua, R)
-    const replBins = new Set(["python", "python3", "node", "irb", "lua", "R"]);
-    if (replBins.has(bin) && args.length === 0 && !hasExplicitStdin && !hasPipeIn) {
+    // 5. Bare language REPLs & interactive flags (python, node, bun, irb, php, lua, R)
+    const bareReplBins = new Set(["python", "python3", "node", "irb", "php", "lua", "R"]);
+    const isBareRepl = bareReplBins.has(bin) && args.length === 0;
+    const isPythonFlagRepl =
+      (bin === "python" || bin === "python3") &&
+      (args.some((a) => a === "-i" || a === "--interactive") ||
+        (args.length > 0 && args.every((a) => PYTHON_REPL_ONLY_FLAGS.has(a))));
+    const isNodeFlagRepl =
+      bin === "node" &&
+      (args.some((a) => a === "-i" || a === "--interactive") ||
+        (args.length > 0 && args.every((a) => NODE_REPL_ONLY_FLAGS.has(a))));
+    const isPhpInteractive = bin === "php" && args.includes("-a");
+
+    if ((isBareRepl || isPythonFlagRepl || isNodeFlagRepl || isPhpInteractive) && !hasExplicitStdin && !hasPipeIn) {
       return {
         blocked: true,
         rule: "bare-repl",
-        reason: `Chạy '${bin}' không kèm tham số sẽ mở REPL tương tác và treo chờ input.`,
+        reason: `Chạy '${bin}' ở chế độ REPL sẽ mở phiên tương tác và treo chờ input.`,
         suggestion: `Truyền đường dẫn script hoặc dùng cờ thực thi inline (ví dụ: \`${bin} -c "..."\` hoặc \`node -e "..."\`).`,
       };
     }
@@ -204,10 +377,96 @@ export function checkInteractiveCommand(cmd: string): InteractiveGuardResult {
       };
     }
 
+    // 5b. Interactive DB shells without batch query/file
+    if (bin === "sqlite3" && !hasExplicitStdin && !hasPipeIn) {
+      const hasInfoFlag = args.some((a) => a === "-version" || a === "--version" || a === "-help" || a === "--help");
+      const positionals = args.filter((a) => !a.startsWith("-"));
+      if (!hasInfoFlag && positionals.length <= 1) {
+        return {
+          blocked: true,
+          rule: "db-repl",
+          reason: "Lệnh `sqlite3` không kèm câu truy vấn SQL sẽ mở shell tương tác và treo.",
+          suggestion: "Truyền câu lệnh SQL làm tham số thứ hai: `sqlite3 <db> \"SELECT ...\"`.",
+        };
+      }
+    }
+    if (bin === "psql" && !hasExplicitStdin && !hasPipeIn) {
+      const hasBatchFlag = args.some(
+        (a) =>
+          a === "-c" ||
+          a.startsWith("--command") ||
+          a === "-f" ||
+          a.startsWith("--file") ||
+          a === "-l" ||
+          a === "--list" ||
+          a === "-V" ||
+          a === "--version" ||
+          a === "--help" ||
+          a === "-?"
+      );
+      if (!hasBatchFlag) {
+        return {
+          blocked: true,
+          rule: "db-repl",
+          reason: "Lệnh `psql` thiếu `-c` hoặc `-f` sẽ mở shell PostgreSQL tương tác.",
+          suggestion: "Dùng `psql <conn> -c \"<SQL>\"` hoặc `psql <conn> -f <file.sql>`.",
+        };
+      }
+    }
+    if (bin === "mysql" && !hasExplicitStdin && !hasPipeIn) {
+      const hasBatchFlag = args.some(
+        (a) =>
+          a === "-e" ||
+          a.startsWith("--execute") ||
+          a === "-V" ||
+          a === "--version" ||
+          a === "--help" ||
+          a === "-?"
+      );
+      if (!hasBatchFlag) {
+        return {
+          blocked: true,
+          rule: "db-repl",
+          reason: "Lệnh `mysql` thiếu `-e` hoặc input redirection sẽ mở shell MySQL tương tác.",
+          suggestion: "Dùng `mysql <db> -e \"<SQL>\"` hoặc chuyển hướng file `< dump.sql`.",
+        };
+      }
+    }
+
+    // 5c. Interactive container exec/run TTY sessions
+    if (bin === "docker" || bin === "podman" || bin === "kubectl") {
+      const sub = args.find((a) => !a.startsWith("-")) || "";
+      if (sub === "exec" || (bin !== "kubectl" && sub === "run")) {
+        const subArgs = args.slice(args.indexOf(sub) + 1);
+        const hasInteractiveFlag = subArgs.some(
+          (a) => a === "--interactive" || /^-[a-zA-Z]*i/.test(a)
+        );
+        const hasTtyFlag = subArgs.some((a) => a === "--tty" || /^-[a-zA-Z]*t/.test(a));
+        if (hasInteractiveFlag && hasTtyFlag && !hasExplicitStdin) {
+          return {
+            blocked: true,
+            rule: "container-tty",
+            reason: `Lệnh \`${bin} ${sub} -it\` mở phiên TTY tương tác và sẽ bị treo.`,
+            suggestion: `Bỏ cờ \`-t\`/\`-i\` và truyền lệnh thực thi trực tiếp (ví dụ: \`${bin} ${sub} <target> sh -c "..."\`).`,
+          };
+        }
+      }
+    }
+
     // 6. Git interactive subcommands
     if (bin === "git" && args.length > 0) {
-      const sub = args.find((a) => !a.startsWith("-")) || "";
-      const subArgs = args.slice(args.indexOf(sub) + 1);
+      let gIdx = 0;
+      while (gIdx < args.length) {
+        const flag = args[gIdx];
+        if (flag === "--") {
+          gIdx++;
+          break;
+        }
+        if (!flag.startsWith("-")) break;
+        gIdx += GIT_VALUE_GLOBAL_FLAGS.has(flag) ? 2 : 1;
+      }
+      const sub = args[gIdx] || "";
+      const subArgs = args.slice(gIdx + 1);
 
       if (sub === "commit") {
         const hasMsgOrNoEdit = subArgs.some(

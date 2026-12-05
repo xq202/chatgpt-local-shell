@@ -25,10 +25,31 @@ import {
   setSessionCwd,
 } from "../sessions.ts";
 
+const pendingKillTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+function clearExecutionTimers(executionId: string, mainTimer: ReturnType<typeof setTimeout>): void {
+  clearTimeout(mainTimer);
+  const entry = activeProcesses.get(executionId);
+  if (entry?.killTimer) clearTimeout(entry.killTimer);
+  const pendingKill = pendingKillTimers.get(executionId);
+  if (pendingKill) {
+    clearTimeout(pendingKill);
+    pendingKillTimers.delete(executionId);
+  }
+}
+
 export async function handleCancelRequest(
   req: Request,
   headers: Record<string, string>
 ): Promise<Response> {
+  const contentType = (req.headers.get("content-type") || "").toLowerCase();
+  if (!contentType.includes("application/json")) {
+    return Response.json(
+      { ok: false, error: "Unsupported Media Type: expected application/json" },
+      { status: 415, headers }
+    );
+  }
+
   let body: { executionId?: string };
   try {
     body = await req.json();
@@ -56,7 +77,8 @@ export async function handleCancelRequest(
     } catch {
       active.proc.kill("SIGTERM");
     }
-    active.killTimer = setTimeout(() => {
+    const killTimer = setTimeout(() => {
+      pendingKillTimers.delete(executionId);
       try {
         if (active.proc.pid && process.platform !== "win32") {
           process.kill(-active.proc.pid, "SIGKILL");
@@ -65,6 +87,9 @@ export async function handleCancelRequest(
         }
       } catch {}
     }, 1500);
+    killTimer.unref?.();
+    active.killTimer = killTimer;
+    pendingKillTimers.set(executionId, killTimer);
   } catch (err: any) {
     return Response.json({ ok: false, error: err.message }, { status: 500, headers });
   }
@@ -77,6 +102,14 @@ export async function handleExecRequest(
   req: Request,
   headers: Record<string, string>
 ): Promise<Response> {
+  const contentType = (req.headers.get("content-type") || "").toLowerCase();
+  if (!contentType.includes("application/json")) {
+    return Response.json(
+      { ok: false, error: "Unsupported Media Type: expected application/json" },
+      { status: 415, headers }
+    );
+  }
+
   let body: {
     command?: string;
     cwd?: string;
@@ -178,6 +211,9 @@ export async function handleExecRequest(
     ? `${commandWithHelpers}\n__cls_ec=$?\nprintf '\\n${cwdMarker}:%s\\n' "${pwdExpr}"\nexit $__cls_ec`
     : commandWithHelpers;
 
+  const { SHELL_RUNNER_TOKEN: _strippedToken, CLS_STATE_DIR: _strippedStateDir, ...childBaseEnv } =
+    process.env;
+
   const proc = Bun.spawn([shellBin, "-lc", wrappedCommand], {
     cwd: safeCwd,
     detached: process.platform !== "win32",
@@ -185,7 +221,7 @@ export async function handleExecRequest(
     stdout: "pipe",
     stderr: "pipe",
     env: {
-      ...process.env,
+      ...childBaseEnv,
       PATH: nextPath,
       ALLOWED_ROOT: getAllowedRoot(),
       CLS_SESSION_ID: sessionId || "",
@@ -228,9 +264,7 @@ export async function handleExecRequest(
       proc.exited,
     ]);
 
-    clearTimeout(timer);
-    const entry = activeProcesses.get(executionId);
-    if (entry?.killTimer) clearTimeout(entry.killTimer);
+    clearExecutionTimers(executionId, timer);
     activeProcesses.delete(executionId);
 
     let stdoutRaw = stdoutRawWithMarker;
@@ -288,9 +322,7 @@ export async function handleExecRequest(
       }
     );
   } catch (err: any) {
-    clearTimeout(timer);
-    const entry = activeProcesses.get(executionId);
-    if (entry?.killTimer) clearTimeout(entry.killTimer);
+    clearExecutionTimers(executionId, timer);
     activeProcesses.delete(executionId);
     return Response.json(
       {
