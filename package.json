@@ -7,6 +7,7 @@
   "scripts": {
     "start": "bun run server.ts",
     "dev": "bun --watch server.ts",
+    "build:ext": "bun run scripts/build-extension.ts",
     "typecheck": "tsc --noEmit",
     "test": "bun test"
   },

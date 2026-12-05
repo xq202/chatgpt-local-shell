@@ -211,6 +211,21 @@ Runner tự động thêm `scripts/` vào `PATH` khi chạy lệnh, giúp AI đ�
 
 ---
 
+## 🛠 Phát Triển & Kiểm Thử
+
+- **Cấu trúc mã nguồn**:
+  - `src/shared/`: Dùng chung giữa server, CLI và extension (`paths.ts`, `prompt.ts`).
+  - `src/server/`: Các module của Runner Server (`config`, `security`, `guards`, `sessions`, `output`, `context`, `dashboard`, `router`, `routes/*`), khởi chạy qua `server.ts`.
+  - `src/cls-file/`: Các module của CLI `scripts/cls-file` (`path-guard`, `snapshots`, `diagnostics`, `read-search`, `edit-ops`).
+  - `src/extension/`: Mã nguồn TypeScript của Chrome Extension (`shared/config.ts`, `background.ts`, `popup.ts`, `content/*.ts`).
+  - `tests/`: Bộ unit & integration test tách theo miền (`tests/helpers/test-server.ts`, `tests/server-core.test.ts`, `tests/server-session-context.test.ts`, `tests/cls-file.test.ts`, `tests/extension-permissions.test.ts`).
+- **Quy trình build & kiểm thử** (khi chỉnh sửa `src/extension/`, bắt buộc build lại bundle vào `extension/` để Chrome Load unpacked dùng bản mới nhất):
+  ```bash
+  bun run build:ext && bun run typecheck && bun test
+  ```
+
+---
+
 ## 📄 Giấy Phép
 
 Phát hành dưới giấy phép [MIT](LICENSE).

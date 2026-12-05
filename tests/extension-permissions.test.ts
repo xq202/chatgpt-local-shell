@@ -1,42 +1,12 @@
 import { describe, expect, test } from "bun:test";
-import * as fs from "node:fs";
-import * as path from "node:path";
-
-interface ClassifierApi {
-  splitShellSegments: (command: string) => string[] | null;
-  tokenizeSegment: (seg: string) => string[];
-  isSingleSegmentReadOnly: (seg: string) => boolean;
-  isReadOnlyCommand: (command: string) => boolean;
-  isSingleSegmentAutoEditSafe: (seg: string) => boolean;
-  stripHeredocBodies: (raw: string) => string | null;
-  classifyCommandTier: (command: string) => "read-only" | "auto-edit" | "exec";
-}
-
-function loadPermissionClassifier(): ClassifierApi {
-  const contentPath = path.join(import.meta.dir, "extension", "content.js");
-  const src = fs.readFileSync(contentPath, "utf-8");
-  const beginMarker = "// --- BEGIN CLS_PERMISSION_CLASSIFIER ---";
-  const endMarker = "// --- END CLS_PERMISSION_CLASSIFIER ---";
-  const start = src.indexOf(beginMarker);
-  const end = src.indexOf(endMarker);
-  if (start === -1 || end === -1 || end <= start) {
-    throw new Error("Permission classifier markers not found in extension/content.js");
-  }
-  const block = src.slice(start + beginMarker.length, end);
-  const factory = new Function(
-    `${block}\nreturn { splitShellSegments, tokenizeSegment, isSingleSegmentReadOnly, isReadOnlyCommand, isSingleSegmentAutoEditSafe, stripHeredocBodies, classifyCommandTier };`
-  );
-  return factory() as ClassifierApi;
-}
-
-const {
-  splitShellSegments,
-  isReadOnlyCommand,
-  stripHeredocBodies,
+import {
   classifyCommandTier,
-} = loadPermissionClassifier();
+  isReadOnlyCommand,
+  splitShellSegments,
+  stripHeredocBodies,
+} from "../src/extension/content/permissions.ts";
 
-describe("Extension Permission Classifier (extension/content.js)", () => {
+describe("Extension Permission Classifier (src/extension/content/permissions.ts)", () => {
   test("blocks command substitution inside double quotes while preserving single quotes", () => {
     expect(splitShellSegments('echo "$(id)"')).toBeNull();
     expect(splitShellSegments('echo "`id`"')).toBeNull();
