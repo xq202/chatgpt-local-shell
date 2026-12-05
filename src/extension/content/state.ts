@@ -19,6 +19,8 @@ export interface CheckpointState {
 export const AUTO_RUN_SETTLE_MS = 650;
 export const AUTO_RUN_RECHECK_MS = 350;
 export const BOTTOM_SCROLL_THRESHOLD_PX = 220;
+export const PRUNE_VIEWPORT_MARGIN_PX = 300;
+export const PRUNE_SCROLL_IDLE_MS = 450;
 
 export const CODE_BLOCK_SELECTOR =
   '[data-code-block-source="true"], .scriptor-component-code-block, .scriptor-codeblock-virtualized, .app-code[data-code-view], pre:not(.cls-output), .cm-editor, .monaco-editor';
@@ -53,7 +55,8 @@ export const state = {
   processedCommandKeys: new Set<string>(),
   prevRenderedAssistantKeys: [] as string[],
   highestSeenTurnNumber: -1,
-  lastTrackedPathname: location.pathname,
+  lastTrackedPathname: typeof location !== "undefined" ? location.pathname : "/",
+  lastTrackedRouteKey: "",
   navigationSuppressUntil: 0,
   lastUserScrollAt: 0,
   lastStreamingSeenAt: 0,
@@ -62,6 +65,13 @@ export const state = {
   autoRunTimer: null as ReturnType<typeof setTimeout> | null,
   autoRunProcessing: false,
   lastVirtualizationKey: "",
+  wasPlatformStreaming: false,
+  lastScrollTop: null as number | null,
+  readingHistoryMode: false,
+  pruneScrollTimer: null as ReturnType<typeof setTimeout> | null,
+  pruneStreamingTimer: null as ReturnType<typeof setTimeout> | null,
+  turnNodeUids: new WeakMap<HTMLElement, number>(),
+  nextTurnNodeUid: 1,
   prunedTurnFragments: new WeakMap<HTMLElement, DocumentFragment>(),
   lastLocalActivityChars: 0,
   lastContextRefreshAt: 0,

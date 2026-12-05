@@ -6,13 +6,13 @@ import {
 import {
   AUTO_RUN_RECHECK_MS,
   AUTO_RUN_SETTLE_MS,
-  BOTTOM_SCROLL_THRESHOLD_PX,
   CODE_BLOCK_SELECTOR,
   UNATTACHED_CODE_BLOCK_SELECTOR,
   isAutoModeActive,
   state,
 } from "./state.ts";
 import { PLATFORM_LABEL, getAssistantMessages, isPlatformStreaming } from "./platforms.ts";
+import { hashTextFnv1a, isConversationNearBottom } from "./dom-utils.ts";
 import { classifyCommandTier } from "./permissions.ts";
 import {
   detectLang,
@@ -21,36 +21,13 @@ import {
   getCodeElement,
   isManualInstructionBlock,
 } from "./code-detect.ts";
-import { getConversationTurnElements, optimizeLongConversationDom } from "./pruning.ts";
+import {
+  getConversationTurnElements,
+  optimizeLongConversationDom,
+  resetPruningState,
+} from "./pruning.ts";
 import { refreshConversationContextStats, setAutoStatus, updatePillUI } from "./ui-pill.ts";
 import { attachToPre, executeBlock } from "./runner.ts";
-
-function findConversationScrollContainer(): Element | null {
-  const messages = getAssistantMessages();
-  const anchor =
-    messages[messages.length - 1] ||
-    document.querySelector('[data-thread-find-target="conversation"], main, [role="main"]');
-  let cur = anchor?.parentElement || null;
-  while (cur && cur !== document.body && cur !== document.documentElement) {
-    const style = window.getComputedStyle(cur);
-    const overflowY = style.overflowY;
-    if (
-      (overflowY === "auto" || overflowY === "scroll" || overflowY === "overlay") &&
-      cur.scrollHeight > cur.clientHeight + 40
-    ) {
-      return cur;
-    }
-    cur = cur.parentElement;
-  }
-  return document.scrollingElement || document.documentElement;
-}
-
-function isConversationNearBottom(): boolean {
-  const scroller = findConversationScrollContainer();
-  if (!scroller) return true;
-  const distanceFromBottom = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
-  return distanceFromBottom <= BOTTOM_SCROLL_THRESHOLD_PX;
-}
 
 function isMessageViewportNearBottom(message: HTMLElement): boolean {
   if (!message || typeof message.getBoundingClientRect !== "function") return true;
@@ -67,15 +44,6 @@ function getMessageSnapshot(message: HTMLElement): string {
     .querySelectorAll(".cls-bar, .cls-output, #cls-floating-pill, .cls-output-wrapper")
     .forEach((el) => el.remove());
   return clone.textContent || "";
-}
-
-function hashTextFnv1a(str: string): string {
-  let h = 0x811c9dc5;
-  for (let i = 0; i < str.length; i++) {
-    h ^= str.charCodeAt(i);
-    h = Math.imul(h, 0x01000193);
-  }
-  return (h >>> 0).toString(36);
 }
 
 function getStableAssistantDomId(message: HTMLElement): string {
@@ -328,7 +296,7 @@ export function rememberExistingAssistantMessages({
 
 export function handleConversationRouteChange(nextPathname: string): void {
   state.lastTrackedPathname = nextPathname;
-  state.lastVirtualizationKey = "";
+  resetPruningState();
   state.lastLocalActivityChars = 0;
   state.consecutiveAutoRuns = 0;
   state.knownAssistantMessages = new WeakSet();

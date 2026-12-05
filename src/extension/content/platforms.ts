@@ -18,8 +18,13 @@ export const PLATFORM_MATCHERS: ReadonlyArray<readonly [PlatformId, (h: string) 
   ["ptero", (h) => h === "ptero.pro" || h.endsWith(".ptero.pro")],
 ];
 
-export const PLATFORM: PlatformId =
-  PLATFORM_MATCHERS.find(([, match]) => match(location.hostname))?.[0] || "chatgpt";
+export function detectPlatform(
+  hostname = typeof location !== "undefined" ? location.hostname : ""
+): PlatformId {
+  return PLATFORM_MATCHERS.find(([, match]) => match(hostname))?.[0] || "chatgpt";
+}
+
+export const PLATFORM: PlatformId = detectPlatform();
 
 export const PLATFORM_LABELS: Record<PlatformId, string> = {
   gemini: "Gemini",
@@ -31,7 +36,11 @@ export const PLATFORM_LABELS: Record<PlatformId, string> = {
   chatgpt: "ChatGPT",
 };
 
-export const PLATFORM_LABEL = PLATFORM_LABELS[PLATFORM] || "ChatGPT";
+export function getPlatformLabel(platform = detectPlatform()): string {
+  return PLATFORM_LABELS[platform] || "ChatGPT";
+}
+
+export const PLATFORM_LABEL = getPlatformLabel(PLATFORM);
 
 export const STREAMING_SELECTORS: Record<PlatformId, string[]> = {
   gemini: [
@@ -133,11 +142,12 @@ export const CODE_BLOCK_CONTAINER_SELECTORS: Partial<Record<PlatformId, string>>
 };
 
 export function getPlatformCodeBlock(preEl: HTMLElement): HTMLElement | null {
-  if (PLATFORM === "zai") {
+  const platform = detectPlatform();
+  if (platform === "zai") {
     const appCode = preEl.closest<HTMLElement>(".app-code[data-code-view]");
     return appCode?.parentElement?.parentElement || appCode || null;
   }
-  const selector = CODE_BLOCK_CONTAINER_SELECTORS[PLATFORM];
+  const selector = CODE_BLOCK_CONTAINER_SELECTORS[platform];
   return selector ? preEl.closest<HTMLElement>(selector) : null;
 }
 
@@ -265,8 +275,9 @@ const SESSION_PATH_PATTERNS: Partial<Record<PlatformId, { regex: RegExp; reject?
 };
 
 export function getSessionId(): string {
-  const path = location.pathname || "";
-  if (PLATFORM === "ptero") {
+  const platform = detectPlatform();
+  const path = typeof location !== "undefined" ? location.pathname || "" : "";
+  if (platform === "ptero") {
     let activeId =
       document.querySelector<HTMLElement>(".chat-conv-item.active")?.dataset?.id?.trim() || "";
     if (!activeId) {
@@ -278,11 +289,11 @@ export function getSessionId(): string {
       return `ptero:${activeId.replace(/[^a-zA-Z0-9._:-]/g, "_")}`;
     }
   } else {
-    const matcher = SESSION_PATH_PATTERNS[PLATFORM];
+    const matcher = SESSION_PATH_PATTERNS[platform];
     if (matcher) {
       const m = path.match(matcher.regex);
       if (m && (!matcher.reject || m[1] !== matcher.reject)) {
-        return `${PLATFORM}:${m[1]}`;
+        return `${platform}:${m[1]}`;
       }
     }
   }
@@ -290,17 +301,18 @@ export function getSessionId(): string {
   try {
     let fallback = sessionStorage.getItem("cls_tab_session_id");
     if (!fallback) {
-      fallback = `${PLATFORM}:tab-${crypto.randomUUID()}`;
+      fallback = `${platform}:tab-${crypto.randomUUID()}`;
       sessionStorage.setItem("cls_tab_session_id", fallback);
     }
     return fallback;
   } catch {
-    return `${PLATFORM}:default`;
+    return `${platform}:default`;
   }
 }
 
 export function isPlatformStreaming(): boolean {
-  const selectors = STREAMING_SELECTORS[PLATFORM];
+  const platform = detectPlatform();
+  const selectors = STREAMING_SELECTORS[platform];
   if (
     selectors.some((selector) =>
       [...document.querySelectorAll(selector)].some(isElementVisible)
@@ -309,13 +321,13 @@ export function isPlatformStreaming(): boolean {
     return true;
   }
 
-  if (PLATFORM === "gemini") {
+  if (platform === "gemini") {
     const responses = [...document.querySelectorAll("model-response")];
     const latest = responses[responses.length - 1];
     if (latest && latest.getAttribute("aria-busy") === "true" && isElementVisible(latest)) {
       return true;
     }
-  } else if (PLATFORM === "chatgpt") {
+  } else if (platform === "chatgpt") {
     const chatEditor = [
       ...document.querySelectorAll('#prompt-textarea, div[contenteditable="true"][role="textbox"], textarea'),
     ].find(isElementVisible);
@@ -336,7 +348,7 @@ export function isPlatformStreaming(): boolean {
       if (stopBtn) return true;
     }
   } else {
-    const stopCfg = COMPOSER_STOP_CONFIG[PLATFORM];
+    const stopCfg = COMPOSER_STOP_CONFIG[platform];
     if (stopCfg) {
       const editor = [...document.querySelectorAll(stopCfg.editorSelector)].find(isElementVisible);
       const fallbackParent =
@@ -601,15 +613,16 @@ const ASSISTANT_MESSAGE_HANDLERS: Record<PlatformId, () => HTMLElement[]> = {
 };
 
 export function getAssistantMessages(): HTMLElement[] {
-  return ASSISTANT_MESSAGE_HANDLERS[PLATFORM]();
+  return ASSISTANT_MESSAGE_HANDLERS[detectPlatform()]();
 }
 
 export function getPlatformTurnElements(): HTMLElement[] {
-  if (PLATFORM === "gemini") {
+  const platform = detectPlatform();
+  if (platform === "gemini") {
     const raw = [...document.querySelectorAll<HTMLElement>(".conversation-container")];
     return raw.length ? raw : [...document.querySelectorAll<HTMLElement>("user-query, model-response")];
   }
-  if (PLATFORM === "zai") {
+  if (platform === "zai") {
     const root: ParentNode = document.getElementById("messages-container") || document;
     return [...root.querySelectorAll<HTMLElement>(".user-message, .chat-markdown")].filter(
       (el) => !el.closest(".thinking-chain-container")
@@ -622,7 +635,7 @@ export function getPlatformTurnElements(): HTMLElement[] {
       '[data-testid="user-message"], [data-testid="copilot-message-reply-div"], [data-testid="copilot-message-div"]',
     ptero: ".chat-msg.user:not(.typing), .chat-msg.assistant:not(.typing)",
   };
-  const sel = simpleTurnSelectors[PLATFORM];
+  const sel = simpleTurnSelectors[platform];
   if (sel) {
     return [...document.querySelectorAll<HTMLElement>(sel)];
   }
@@ -639,7 +652,8 @@ export function getPlatformTurnElements(): HTMLElement[] {
 }
 
 export function getPlatformConversationCharNodes(): HTMLElement[] {
-  if (PLATFORM === "gemini") {
+  const platform = detectPlatform();
+  if (platform === "gemini") {
     const raw = [...document.querySelectorAll<HTMLElement>("user-query, model-response")];
     return raw.length
       ? raw
@@ -649,7 +663,7 @@ export function getPlatformConversationCharNodes(): HTMLElement[] {
           ),
         ];
   }
-  if (PLATFORM === "zai") {
+  if (platform === "zai") {
     const root: ParentNode = document.getElementById("messages-container") || document;
     return [...root.querySelectorAll<HTMLElement>(".user-message, .chat-markdown")].filter(
       (el) => !el.closest(".thinking-chain-container")
@@ -662,7 +676,7 @@ export function getPlatformConversationCharNodes(): HTMLElement[] {
       '[data-testid="user-message"], [data-content="user-message"], [data-testid="copilot-message-reply-div"], [data-testid="copilot-message-div"]',
     ptero: ".chat-msg.user:not(.typing), .chat-msg.assistant:not(.typing)",
   };
-  const sel = simpleCharSelectors[PLATFORM];
+  const sel = simpleCharSelectors[platform];
   if (sel) {
     return [...document.querySelectorAll<HTMLElement>(sel)];
   }

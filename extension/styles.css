@@ -159,7 +159,6 @@
 }
 
 .cls-offscreen-turn {
-  display: block !important;
   content-visibility: auto;
   contain-intrinsic-size: auto 260px;
   contain: layout style paint;

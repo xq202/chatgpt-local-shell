@@ -1,6 +1,6 @@
 import { DEFAULT_CONFIG, type ExtensionConfig } from "../shared/config.ts";
 import { isAutoModeActive, state } from "./state.ts";
-import { isPlatformStreaming } from "./platforms.ts";
+import { getSessionId, isPlatformStreaming } from "./platforms.ts";
 import {
   checkHealth,
   createFloatingPill,
@@ -12,6 +12,7 @@ import {
   rememberExistingAssistantMessages,
   scanAndMaybeAutoRun,
 } from "./auto-run.ts";
+import { recordConversationScroll } from "./pruning.ts";
 
 async function loadConfig(): Promise<void> {
   const stored = (await chrome.storage.local.get(DEFAULT_CONFIG)) as ExtensionConfig;
@@ -55,7 +56,10 @@ async function init(): Promise<void> {
   checkHealth();
   setInterval(checkHealth, 8000);
 
+  const getRouteSignature = () => `${location.pathname}${location.search}|${getSessionId()}`;
   let lastPathname = location.pathname;
+  state.lastTrackedPathname = lastPathname;
+  state.lastTrackedRouteKey = getRouteSignature();
   let timer: ReturnType<typeof setTimeout> | null = null;
   const isExtensionOwnNode = (node: Node | null) => {
     const el = node?.nodeType === Node.ELEMENT_NODE ? (node as Element) : node?.parentElement;
@@ -66,14 +70,14 @@ async function init(): Promise<void> {
     );
   };
 
-  const recordUserScroll = () => {
-    state.lastUserScrollAt = Date.now();
+  const onUserScroll = () => {
+    recordConversationScroll(() => refreshConversationContextStats());
   };
   const recordUserInteraction = (e: KeyboardEvent | PointerEvent) => {
     if (e.type === "keydown") {
       const ke = e as KeyboardEvent;
       if (["PageUp", "PageDown", "Home", "End", "ArrowUp", "ArrowDown"].includes(ke.key)) {
-        state.lastUserScrollAt = Date.now();
+        onUserScroll();
         return;
       }
       if (ke.key === "Enter" && !ke.shiftKey) {
@@ -92,22 +96,34 @@ async function init(): Promise<void> {
       if (sendBtn) {
         state.lastUserPromptAt = Date.now();
       } else if (!target?.closest?.("#cls-floating-pill, .cls-bar, form")) {
-        state.lastUserScrollAt = Date.now();
+        onUserScroll();
       }
     }
   };
-  window.addEventListener("wheel", recordUserScroll, { passive: true, capture: true });
-  window.addEventListener("touchmove", recordUserScroll, { passive: true, capture: true });
+  window.addEventListener("scroll", onUserScroll, { passive: true, capture: true });
+  window.addEventListener("wheel", onUserScroll, { passive: true, capture: true });
+  window.addEventListener("touchmove", onUserScroll, { passive: true, capture: true });
   document.addEventListener("keydown", recordUserInteraction, { passive: true, capture: true });
   document.addEventListener("pointerdown", recordUserInteraction, { passive: true, capture: true });
+  window.addEventListener("popstate", () => {
+    const routeKey = getRouteSignature();
+    if (location.pathname !== lastPathname || routeKey !== state.lastTrackedRouteKey) {
+      lastPathname = location.pathname;
+      state.lastTrackedRouteKey = routeKey;
+      handleConversationRouteChange(location.pathname);
+    }
+  });
 
   const observer = new MutationObserver((mutations) => {
-    const pathChanged = location.pathname !== lastPathname;
+    const routeKey = getRouteSignature();
+    const pathChanged =
+      location.pathname !== lastPathname || routeKey !== state.lastTrackedRouteKey;
     if (!pathChanged && mutations.every((m) => isExtensionOwnNode(m.target))) {
       return;
     }
     if (pathChanged || location.pathname !== state.lastTrackedPathname) {
       lastPathname = location.pathname;
+      state.lastTrackedRouteKey = routeKey;
       handleConversationRouteChange(location.pathname);
     }
     if (timer !== null) clearTimeout(timer);
@@ -120,6 +136,8 @@ async function init(): Promise<void> {
   observer.observe(document.body, {
     childList: true,
     subtree: true,
+    attributes: true,
+    attributeFilter: ["aria-busy", "disabled", "data-testid", "data-turn-id", "data-message-id"],
   });
 }
 
