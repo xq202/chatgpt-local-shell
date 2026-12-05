@@ -246,7 +246,7 @@ document.addEventListener("DOMContentLoaded", async () => {
 
     const countText = `${matches.length} thư mục`;
     cwdPickerMessage.textContent =
-      countText + (directoriesTruncated ? " · Chỉ hiển thị 100 thư mục đầu tiên." : "");
+      countText + (directoriesTruncated ? ` · Chỉ hiển thị ${browseDirectories.length} thư mục đầu tiên.` : "");
   };
 
   // Load and validate a directory through the authenticated local server.

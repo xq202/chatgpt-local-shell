@@ -1,13 +1,13 @@
-# ⚡ ChatGPT + Gemini + DeepSeek + Qwen + Copilot Local Shell (Codex Bridge) v1.6.2
+# ⚡ ChatGPT + Gemini + DeepSeek + Qwen + Copilot + Z.ai + Ptero Local Shell (Codex Bridge) v1.6.3
 
-> Cầu nối an toàn và hiệu năng cao cho phép **ChatGPT, Google Gemini, DeepSeek, Qwen Chat và Microsoft Copilot Web** thực thi các lệnh bash/shell trực tiếp trên máy tính của bạn (tương tự OpenAI Codex / Claude Computer Use), đồng thời tự động nhận diện và gửi lại kết quả terminal cho AI tiếp tục công việc.
+> Cầu nối an toàn và hiệu năng cao cho phép **ChatGPT, Google Gemini, DeepSeek, Qwen Chat, Microsoft Copilot, Z.ai và Ptero Web** thực thi các lệnh bash/shell trực tiếp trên máy tính của bạn (tương tự OpenAI Codex / Claude Computer Use), đồng thời tự động nhận diện và gửi lại kết quả terminal cho AI tiếp tục công việc.
 
 ---
 
-## 🌟 Tính Năng Nổi Bật (v1.6.0)
+## 🌟 Tính Năng Nổi Bật (v1.6.3)
 
 - **Web Dashboard Trực Quan**: Truy cập `http://127.0.0.1:19888` để xem trạng thái runner, cấu hình, lịch sử thực thi lệnh và test lệnh tương tác.
-- **Dừng Lệnh Linh Hoạt (Cancel / Kill Process)**: Hỗ trợ nút **"Dừng"** ngay trên giao diện code block của ChatGPT, Gemini, DeepSeek, Qwen hoặc Copilot khi lệnh chạy quá lâu hoặc bị treo, kèm nút **`Stop` / `Stop (N)`** ngay trên thanh nổi để hủy nhanh toàn bộ tiến trình đang chạy.
+- **Dừng Lệnh Linh Hoạt (Cancel / Kill Process)**: Hỗ trợ nút **"Dừng"** ngay trên giao diện code block của ChatGPT, Gemini, DeepSeek, Qwen, Copilot, Z.ai hoặc Ptero khi lệnh chạy quá lâu hoặc bị treo, kèm nút **`Stop` / `Stop (N)`** ngay trên thanh nổi để hủy nhanh toàn bộ tiến trình đang chạy.
 - **Đổi Thư Mục Làm Việc Nhanh (`Root / CWD Popover`)**: Bấm trực tiếp vào nhãn thư mục trên thanh nổi để chọn nhanh các dự án con bên trong `ALLOWED_ROOT` (tự động lấy qua `GET /info`) hoặc nhập đường dẫn tùy chỉnh và reset phiên làm việc ngay lập tức.
 - **Bảo Vệ Lệnh Nguy Hiểm (Safe Guardrails)**: Tự động chặn các lệnh có nguy cơ phá hủy hệ thống (`rm -rf /`, `mkfs`, fork bombs, v.v.).
 - **Phiên Làm Việc Bền Vững (`Persistent Session`)**:
@@ -29,8 +29,9 @@
   - **3 chế độ nén output (`outputMode`)**: `compact` (1.500 ký tự), `standard` (32.000 — mặc định), `full` (120.000). Phần vượt ngưỡng được lưu đầy đủ vào `.cls-logs/<executionId>.stdout.log` kèm gợi ý `cls-file read`.
   - **Session Handover (`POST /handover`)**: Nút **`Handover`** trên thanh nổi mở popover nhập nhanh `Task` / `Next steps`; Runner tự tổng hợp Git branch/status/diff, file đã sửa trong phiên (từ `journal.jsonl`) và 8 lệnh gần nhất để sinh `handoverPrompt`, ghi `.cls-handover.json` và tự copy vào clipboard kèm số token ước lượng — sẵn sàng dán sang cuộc trò chuyện mới.
   - **Context Stats**: Nhãn `Ctx ~Xk` (mặc định `Ctx 0k`) trên thanh nổi hiển thị ước tính tổng số `k` tokens của toàn bộ đoạn chat hiện tại và cập nhật theo thời gian thực.
-- **Thanh Điều Khiển Nổi (Draggable Floating Pill)**:
-  - Hiển thị trạng thái kết nối Online/Offline, bộ chọn thư mục dự án (`CWD`), bộ chọn chế độ quyền (`Read-Only` / `Auto-Edit` / `Full-Auto`), bộ đếm `Step X/Max`, nút `Stop (N)` khi có lệnh đang chạy, nút `Undo (N)`, `Handover`, Copy Prompt + Context và mở Web Dashboard.
+- **Thanh Điều Khiển Nổi Thu Gọn Được (Collapsible Draggable Floating Pill)**:
+  - Hiển thị trạng thái kết nối Online/Offline, bộ chọn thư mục dự án (`CWD`), bộ chọn chế độ quyền (`Read-Only` / `Auto-Edit` / `Full-Auto`), bộ đếm `Step X/Max`, nút `Stop (N)` khi có lệnh đang chạy, nút `Undo (N)`, `Handover`, Copy Prompt + Context, mở Web Dashboard và nút thu gọn/mở rộng (`▾` / `▸`).
+- **Tối Ưu Hội Thoại Dài (DOM Virtualization & Pruning)**: Tự động thu gọn các lượt cũ ngoài cửa sổ gần nhất thành thanh placeholder nhẹ kèm nút `Mở lại`, giảm giật lag trên các phiên chat dài.
 - **Hỗ Trợ Đa Ngôn Ngữ Block**: Nhận diện `shell-exec`, `bash`, `sh`, `zsh`, `shell`, `terminal`, `console`.
 - **An Toàn Tuyệt Đối**:
   - Giới hạn thư mục thực thi trong `ALLOWED_ROOT` (mặc định `~/Projects`).
@@ -43,7 +44,7 @@
 
 ```mermaid
 flowchart LR
-    A[ChatGPT / Gemini / DeepSeek\nQwen / Copilot Web UI] <-->|Content Script\n& Floating Pill| B[Chrome Extension\nManifest V3]
+    A[ChatGPT / Gemini / DeepSeek\nQwen / Copilot / Z.ai / Ptero Web UI] <-->|Content Script\n& Floating Pill| B[Chrome Extension\nManifest V3]
     B <-->|HTTP REST + Bearer Token\nhttp://127.0.0.1:19888| C[Bun Runner Server\nserver.ts]
     C <-->|Bun.spawn / bash| D[Hệ Thống Cục Bộ\nALLOWED_ROOT: ~/Projects]
     E[Trình Duyệt] -->|Web Dashboard| C
@@ -96,7 +97,7 @@ start.bat stop       :: Dừng server
 Server sẽ in ra thông tin:
 ```text
 ======================================================
-🚀 [chatgpt-local-shell v1.6.2] Runner started!
+🚀 [chatgpt-local-shell v1.6.3] Runner started!
 🌐 Dashboard:    http://127.0.0.1:19888
 📂 Allowed Root: /home/username/Projects
 🔑 Auth Token:   fef03a72472020dd841a4093de4e2928c1cc013c9c0de700
@@ -115,15 +116,15 @@ Server sẽ in ra thông tin:
 4. Bấm **Load unpacked** (Tải tiện ích đã giải nén) và chọn thư mục `chatgpt-local-shell/extension`.
 5. Bấm vào icon extension trên thanh công cụ:
    - Dán **Bearer Token** từ terminal (hoặc lấy từ Dashboard `http://127.0.0.1:19888`).
-   - Bấm **"Lấy CWD"** để tự động điền thư mục làm việc từ server.
+   - Bấm **"📁 Duyệt"** để duyệt/đặt dự án chính, hoặc **"Root"** để tự động điền thư mục gốc từ server.
    - Bấm **"💾 Lưu Cấu Hình"**.
    - Bấm **"Ping"** để kiểm tra trạng thái Online.
 
 ---
 
-### 3. Bắt Đầu Làm Việc Với ChatGPT, Gemini, DeepSeek, Qwen hoặc Copilot
+### 3. Bắt Đầu Làm Việc Với ChatGPT, Gemini, DeepSeek, Qwen, Copilot, Z.ai hoặc Ptero
 
-1. Truy cập [ChatGPT](https://chatgpt.com), [Gemini](https://gemini.google.com), [DeepSeek](https://chat.deepseek.com), [Qwen Chat](https://chat.qwen.ai), hoặc [Microsoft Copilot](https://copilot.com/chat/) (`copilot.microsoft.com`).
+1. Truy cập [ChatGPT](https://chatgpt.com), [Gemini](https://gemini.google.com), [DeepSeek](https://chat.deepseek.com), [Qwen Chat](https://chat.qwen.ai), [Microsoft Copilot](https://copilot.com/chat/) (`copilot.microsoft.com`), [Z.ai](https://chat.z.ai), hoặc [Ptero](https://ptero.pro).
 2. Bạn sẽ thấy thanh nổi `⚡ Local Shell` ở góc phải dưới màn hình.
 3. Bấm **"Copy Prompt"** (trên thanh nổi hoặc trong popup extension) và gửi cho AI:
 
@@ -156,7 +157,7 @@ ls -la
 - `cls-file undo <path>` / `cls-file history <path>` — hoàn tác hoặc xem lịch sử backup
 ~~~~
 
-4. ChatGPT, Gemini, DeepSeek, Qwen và Copilot giờ đây có thể xuất các lệnh bash (và dùng trực tiếp lệnh `cls-file`) để kiểm tra thư mục, đọc/sửa code chính xác, chạy test hoặc build project, và tiện ích sẽ tự động thực thi và trả kết quả về!
+4. ChatGPT, Gemini, DeepSeek, Qwen, Copilot, Z.ai và Ptero giờ đây có thể xuất các lệnh bash (và dùng trực tiếp lệnh `cls-file`) để kiểm tra thư mục, đọc/sửa code chính xác, chạy test hoặc build project, và tiện ích sẽ tự động thực thi và trả kết quả về!
 
 ---
 
@@ -185,6 +186,8 @@ Runner tự động thêm `scripts/` vào `PATH` khi chạy lệnh, giúp AI đ�
 | `GET` | `/` | Không | Web Dashboard trực quan |
 | `GET` | `/health` | Không | Kiểm tra trạng thái server, port, phiên bản |
 | `GET` | `/info` | Có | Thông tin hệ điều hành, user, danh sách thư mục con trong `ALLOWED_ROOT` |
+| `GET` | `/directories` | Có | Duyệt thư mục trên máy cục bộ (`?cwd=`) để chọn dự án chính trong popup (tối đa 250 thư mục con mỗi lần) |
+| `POST` | `/project-root` | Có | Đổi và lưu bền vững thư mục dự án chính (`ALLOWED_ROOT`) tại `~/.chatgpt-local-shell/project.json` |
 | `GET` | `/context` | Có | Lấy ngữ cảnh dự án theo tầng (`?level=lite\|balanced\|deep`, mặc định `balanced`), trả kèm `estimatedChars`/`estimatedTokens` và `handover` |
 | `GET` | `/handover` | Có | Đọc bản bàn giao gần nhất của dự án (`.cls-handover.json`) nếu có, kèm `handoverPrompt` |
 | `POST` | `/handover` | Có | Tạo bản bàn giao phiên (`{ sessionId?, cwd?, task?, summary?, nextSteps? }`) từ dữ liệu thật (Git, file đã sửa, lệnh gần nhất), ghi `.cls-handover.json` và trả `handoverPrompt` |

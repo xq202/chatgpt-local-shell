@@ -21,6 +21,16 @@ function resolveAllowedRoot(): string {
 
 const ALLOWED_ROOT = resolveAllowedRoot();
 
+function isPathInsideRoot(root: string, target: string): boolean {
+  const relative = path.relative(root, target);
+  return (
+    relative === "" ||
+    (relative !== ".." &&
+      !relative.startsWith(`..${path.sep}`) &&
+      !path.isAbsolute(relative))
+  );
+}
+
 function resolveTargetPath(inputPath: string, mustExist = true): string {
   if (!inputPath) {
     throw new Error("Missing file path.");
@@ -28,7 +38,7 @@ function resolveTargetPath(inputPath: string, mustExist = true): string {
   const resolved = path.resolve(process.cwd(), inputPath);
   if (mustExist) {
     const real = fs.realpathSync(resolved);
-    if (real !== ALLOWED_ROOT && !real.startsWith(ALLOWED_ROOT + path.sep)) {
+    if (!isPathInsideRoot(ALLOWED_ROOT, real)) {
       throw new Error(`Path outside ALLOWED_ROOT (${ALLOWED_ROOT}): ${real}`);
     }
     return real;
@@ -42,19 +52,19 @@ function resolveTargetPath(inputPath: string, mustExist = true): string {
       existingAncestor = nextAncestor;
     }
     const realAncestor = fs.realpathSync(existingAncestor);
-    if (realAncestor !== ALLOWED_ROOT && !realAncestor.startsWith(ALLOWED_ROOT + path.sep)) {
+    if (!isPathInsideRoot(ALLOWED_ROOT, realAncestor)) {
       throw new Error(`Path outside ALLOWED_ROOT (${ALLOWED_ROOT}): ${resolved}`);
     }
     fs.mkdirSync(parent, { recursive: true });
     const realParent = fs.realpathSync(parent);
-    if (realParent !== ALLOWED_ROOT && !realParent.startsWith(ALLOWED_ROOT + path.sep)) {
+    if (!isPathInsideRoot(ALLOWED_ROOT, realParent)) {
       throw new Error(`Path outside ALLOWED_ROOT (${ALLOWED_ROOT}): ${resolved}`);
     }
     try {
       const lst = fs.lstatSync(resolved);
       if (lst.isSymbolicLink()) {
         const real = fs.realpathSync(resolved);
-        if (real !== ALLOWED_ROOT && !real.startsWith(ALLOWED_ROOT + path.sep)) {
+        if (!isPathInsideRoot(ALLOWED_ROOT, real)) {
           throw new Error(`Path outside ALLOWED_ROOT (${ALLOWED_ROOT}): ${real}`);
         }
         return real;
@@ -64,7 +74,7 @@ function resolveTargetPath(inputPath: string, mustExist = true): string {
     }
     if (fs.existsSync(resolved)) {
       const real = fs.realpathSync(resolved);
-      if (real !== ALLOWED_ROOT && !real.startsWith(ALLOWED_ROOT + path.sep)) {
+      if (!isPathInsideRoot(ALLOWED_ROOT, real)) {
         throw new Error(`Path outside ALLOWED_ROOT (${ALLOWED_ROOT}): ${real}`);
       }
       return real;
@@ -260,7 +270,7 @@ function atomicWrite(filePath: string, content: string): void {
 
 function findNearestTsConfig(startDir: string): string | null {
   let current = startDir;
-  while (current && current.startsWith(ALLOWED_ROOT)) {
+  while (current && isPathInsideRoot(ALLOWED_ROOT, current)) {
     const candidate = path.join(current, "tsconfig.json");
     if (fs.existsSync(candidate)) return candidate;
     if (current === ALLOWED_ROOT) break;
@@ -605,7 +615,7 @@ async function cmdWrite(args: string[], append = false): Promise<void> {
   runPostEditDiagnostics([filePath]);
 }
 
-const SKIP_DIRS = new Set([".git", "node_modules", ".next", "dist", "build", ".bun", "archive", ".cls-backups"]);
+const SKIP_DIRS = new Set([".git", "node_modules", ".next", "dist", "build", ".bun", "archive", ".cls-backups", ".cls-logs"]);
 
 function cmdSearch(args: string[]): void {
   const flags = new Set(args.filter((a) => a.startsWith("--")));
@@ -622,14 +632,47 @@ function cmdSearch(args: string[]): void {
   const regex = isRegex ? new RegExp(pattern) : null;
   const maxMatches = 60;
   const matches: string[] = [];
+  const visitedDirs = new Set<string>();
 
   function walk(current: string): void {
     if (matches.length >= maxMatches) return;
-    const stat = fs.statSync(current);
+    let lstat: fs.Stats;
+    try {
+      lstat = fs.lstatSync(current);
+    } catch {
+      return;
+    }
+
+    let stat = lstat;
+    if (lstat.isSymbolicLink()) {
+      try {
+        const real = fs.realpathSync(current);
+        if (!isPathInsideRoot(ALLOWED_ROOT, real)) return;
+        stat = fs.statSync(real);
+      } catch {
+        // Skip broken or inaccessible symlinks
+        return;
+      }
+    }
+
     if (stat.isDirectory()) {
       const base = path.basename(current);
-      if (SKIP_DIRS.has(base)) return;
-      for (const entry of fs.readdirSync(current)) {
+      if (current !== targetPath && SKIP_DIRS.has(base)) return;
+      let realDir: string;
+      try {
+        realDir = fs.realpathSync(current);
+      } catch {
+        return;
+      }
+      if (visitedDirs.has(realDir)) return;
+      visitedDirs.add(realDir);
+      let entries: string[];
+      try {
+        entries = fs.readdirSync(current);
+      } catch {
+        return;
+      }
+      for (const entry of entries) {
         walk(path.join(current, entry));
         if (matches.length >= maxMatches) break;
       }

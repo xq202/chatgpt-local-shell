@@ -11,6 +11,7 @@ bun.lockb
 # Archive & temporary
 archive/
 .cls-backups/
+.cls-logs/
 .cls-handover.json
 *.log
 *.bak
@@ -20,6 +21,6 @@ archive/
 Thumbs.db
 tsconfig.tsbuildinfo
 
-# Saved view-source DOM references (z.ai / ptero)
+# Saved view-source DOM references & local planning docs
 view-source_*.html
-docs/PLAN_V1.6.3_REVIEW_FIXES.md
+docs/PLAN_*.md

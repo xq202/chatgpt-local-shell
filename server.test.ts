@@ -51,7 +51,7 @@ describe("ChatGPT Local Shell Runner Server", () => {
     expect(res.status).toBe(200);
     const data = await res.json();
     expect(data.ok).toBe(true);
-    expect(data.version).toBe("1.6.2");
+    expect(data.version).toBe("1.6.3");
     expect(data.port).toBe(PORT);
     expect(data.allowedRoot).toBeUndefined();
   });
@@ -162,7 +162,7 @@ describe("ChatGPT Local Shell Runner Server", () => {
     expect(res.status).toBe(200);
     const data = await res.json();
     expect(data.ok).toBe(true);
-    expect(data.version).toBe("1.6.2");
+    expect(data.version).toBe("1.6.3");
     expect(data.platform).toBeDefined();
     expect(Array.isArray(data.subdirs)).toBe(true);
   });
@@ -797,6 +797,169 @@ describe("ChatGPT Local Shell Runner Server", () => {
       } else if (fs.existsSync(handoverPath)) {
         fs.unlinkSync(handoverPath);
       }
+    }
+  });
+
+  test("GET / should omit CORS headers and include security headers", async () => {
+    for (const pathname of ["/", "/index.html"]) {
+      const res = await fetch(`${BASE_URL}${pathname}`, {
+        headers: { Origin: "https://chatgpt.com" },
+      });
+      expect(res.status).toBe(200);
+      expect(res.headers.get("Access-Control-Allow-Origin")).toBeNull();
+      expect(res.headers.get("X-Content-Type-Options")).toBe("nosniff");
+      expect(res.headers.get("Cache-Control")).toBe("no-store");
+    }
+  });
+
+  test("OPTIONS /exec should allow X-Output-Mode and supported platform origins while rejecting untrusted origins", async () => {
+    const allowedOrigins = [
+      "https://chat.deepseek.com",
+      "https://chat.qwen.ai",
+      "https://copilot.com",
+      "https://copilot.microsoft.com",
+      "https://chat.z.ai",
+      "https://ptero.pro",
+      "http://127.0.0.1:19888",
+      "http://localhost:3000",
+    ];
+    for (const origin of allowedOrigins) {
+      const res = await fetch(`${BASE_URL}/exec`, {
+        method: "OPTIONS",
+        headers: { Origin: origin },
+      });
+      expect(res.status).toBe(204);
+      expect(res.headers.get("Access-Control-Allow-Origin")).toBe(origin);
+      expect(res.headers.get("Access-Control-Allow-Headers")).toContain("X-Output-Mode");
+    }
+
+    const blockedOrigins = [
+      "https://evil.example",
+      "http://localhost.evil.com",
+      "http://127.0.0.1.evil.com",
+    ];
+    for (const origin of blockedOrigins) {
+      const res = await fetch(`${BASE_URL}/exec`, {
+        method: "OPTIONS",
+        headers: { Origin: origin },
+      });
+      expect(res.status).toBe(204);
+      expect(res.headers.get("Access-Control-Allow-Origin")).toBeNull();
+    }
+  });
+
+  test("cls-file search should skip .cls-logs, ignore broken/escaping symlinks, and support ALLOWED_ROOT=/", () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cls-search-reg-"));
+    const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), "cls-outside-reg-"));
+    try {
+      const visibleFile = path.join(tmpDir, "visible.txt");
+      fs.writeFileSync(visibleFile, "cls-reg-needle-visible\n", "utf-8");
+
+      fs.mkdirSync(path.join(tmpDir, ".cls-logs"), { recursive: true });
+      fs.writeFileSync(
+        path.join(tmpDir, ".cls-logs", "sample.stdout.log"),
+        "cls-reg-needle-hidden-log\n",
+        "utf-8"
+      );
+
+      const outsideFile = path.join(outsideDir, "secret.txt");
+      fs.writeFileSync(outsideFile, "cls-reg-needle-outside\n", "utf-8");
+
+      fs.symlinkSync(path.join(tmpDir, "non-existent-target"), path.join(tmpDir, "broken-link"));
+      fs.symlinkSync(outsideFile, path.join(tmpDir, "escape-link"));
+
+      const searchProc = Bun.spawnSync(
+        ["bun", path.join(process.cwd(), "scripts", "cls-file"), "search", "cls-reg-needle", tmpDir],
+        {
+          env: { ...process.env, ALLOWED_ROOT: tmpDir },
+          stdout: "pipe",
+          stderr: "pipe",
+        }
+      );
+      const searchOut = new TextDecoder().decode(searchProc.stdout);
+      expect(searchProc.exitCode).toBe(0);
+      expect(searchOut).toContain("cls-reg-needle-visible");
+      expect(searchOut).not.toContain("cls-reg-needle-hidden-log");
+      expect(searchOut).not.toContain("cls-reg-needle-outside");
+
+      const rootReadProc = Bun.spawnSync(
+        ["bun", path.join(process.cwd(), "scripts", "cls-file"), "read", visibleFile],
+        {
+          env: { ...process.env, ALLOWED_ROOT: "/" },
+          stdout: "pipe",
+          stderr: "pipe",
+        }
+      );
+      const rootReadOut = new TextDecoder().decode(rootReadProc.stdout);
+      expect(rootReadProc.exitCode).toBe(0);
+      expect(rootReadOut).toContain("cls-reg-needle-visible");
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+      fs.rmSync(outsideDir, { recursive: true, force: true });
+    }
+  });
+
+  test("POST /checkpoint/rollback should handle deleted parent directories for both new and existing files", async () => {
+    const testSessionId = `test-rb-missing-parent-${Date.now()}`;
+    const baseRel = `.tmp-rb-parent-${Date.now()}`;
+    const baseAbs = path.join(process.cwd(), baseRel);
+    const existingFileRel = `${baseRel}/existing/keep.txt`;
+    const existingFileAbs = path.join(process.cwd(), existingFileRel);
+    const newFileRel = `${baseRel}/newdir/created.txt`;
+    const newFileAbs = path.join(process.cwd(), newFileRel);
+
+    fs.mkdirSync(path.dirname(existingFileAbs), { recursive: true });
+    fs.writeFileSync(existingFileAbs, "before-edit\n", "utf-8");
+
+    try {
+      const execRes = await fetch(`${BASE_URL}/exec`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${TEST_TOKEN}`,
+          "X-Session-Id": testSessionId,
+        },
+        body: JSON.stringify({
+          sessionId: testSessionId,
+          command: [
+            `cls-file write ${existingFileRel} <<'INNER_EOF'`,
+            "after-edit",
+            "INNER_EOF",
+            `cls-file write ${newFileRel} <<'INNER_EOF'`,
+            "brand-new",
+            "INNER_EOF",
+          ].join("\n"),
+        }),
+      });
+      const execData = await execRes.json();
+      expect(execData.ok).toBe(true);
+      expect(fs.readFileSync(existingFileAbs, "utf-8")).toBe("after-edit\n");
+      expect(fs.readFileSync(newFileAbs, "utf-8")).toBe("brand-new\n");
+
+      // Delete both parent directories before triggering rollback
+      fs.rmSync(baseAbs, { recursive: true, force: true });
+      expect(fs.existsSync(baseAbs)).toBe(false);
+
+      const rbRes = await fetch(`${BASE_URL}/checkpoint/rollback`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${TEST_TOKEN}`,
+        },
+        body: JSON.stringify({ sessionId: testSessionId, scope: "last" }),
+      });
+      expect(rbRes.status).toBe(200);
+      const rbData = await rbRes.json();
+      expect(rbData.ok).toBe(true);
+      expect(rbData.revertedCount).toBe(2);
+      expect(fs.readFileSync(existingFileAbs, "utf-8")).toBe("before-edit\n");
+      expect(fs.existsSync(newFileAbs)).toBe(false);
+    } finally {
+      fs.rmSync(baseAbs, { recursive: true, force: true });
+      fs.rmSync(path.join(process.cwd(), ".cls-backups", "_turns", testSessionId), {
+        recursive: true,
+        force: true,
+      });
     }
   });
 });

@@ -133,6 +133,19 @@ ls -la
     } else if (PLATFORM === "copilot") {
       const m = path.match(/\/(?:chat\/conversation|chats|chat|c)\/([a-zA-Z0-9_-]+)/);
       if (m && m[1] !== "conversation") return `copilot:${m[1]}`;
+    } else if (PLATFORM === "zai") {
+      const m = path.match(/\/c\/([a-zA-Z0-9_-]+)/);
+      if (m) return `zai:${m[1]}`;
+    } else if (PLATFORM === "ptero") {
+      let activeId = document.querySelector(".chat-conv-item.active")?.dataset?.id?.trim() || "";
+      if (!activeId) {
+        try {
+          activeId = (localStorage.getItem("mlp_ai_chat_active_conversation") || "").trim();
+        } catch {}
+      }
+      if (activeId) {
+        return `ptero:${activeId.replace(/[^a-zA-Z0-9._:-]/g, "_")}`;
+      }
     }
     try {
       let fallback = sessionStorage.getItem("cls_tab_session_id");
@@ -146,6 +159,7 @@ ls -la
     }
   }
 
+  // --- BEGIN CLS_PERMISSION_CLASSIFIER ---
   function splitShellSegments(command) {
     const segments = [];
     let current = "";
@@ -158,6 +172,9 @@ ls -la
           current += ch + next;
           i++;
           continue;
+        }
+        if (quote === '"' && (ch === "`" || (ch === "$" && next === "("))) {
+          return null;
         }
         if (ch === quote) quote = null;
         current += ch;
@@ -341,34 +358,94 @@ ls -la
     }
 
     if (cmd === "sed") {
-      const hasInPlace = args.some((a) => a === "-i" || a.startsWith("-i") || a === "--in-place");
-      return !hasInPlace;
+      // Only allow read-only quiet print/quit expressions (e.g. `sed -n '1,50p' file`); block -i, -f, e/w/r commands
+      const safeSedExpr = /^[0-9$,+\s;]*(?:[pq=]|!d)(?:\s*;\s*[0-9$,+\s]*(?:[pq=]|!d))*$/;
+      const scripts = [];
+      let hasQuiet = false;
+      let sawEndOfFlags = false;
+      let positionalCount = 0;
+
+      for (let i = 0; i < args.length; i++) {
+        const a = args[i];
+        if (!sawEndOfFlags && a === "--") {
+          sawEndOfFlags = true;
+          continue;
+        }
+        if (!sawEndOfFlags && a.startsWith("-") && a.length > 1) {
+          if (a === "-n" || a === "--quiet" || a === "--silent") {
+            hasQuiet = true;
+            continue;
+          }
+          if (a === "-e" || a === "--expression") {
+            if (i + 1 >= args.length) return false;
+            scripts.push(args[++i]);
+            continue;
+          }
+          if (a.startsWith("--expression=")) {
+            scripts.push(a.slice("--expression=".length));
+            continue;
+          }
+          return false;
+        }
+        if (scripts.length === 0 && positionalCount === 0) {
+          scripts.push(a);
+        }
+        positionalCount++;
+      }
+
+      if (!hasQuiet || scripts.length === 0) return false;
+      return scripts.every((s) => safeSedExpr.test(String(s).trim()));
     }
 
     if (cmd === "git") {
-      // Skip global git flags like -C <dir> or --no-pager
+      // Allow only safe read-only global git flags; reject config/exec overrides (-c, --config-env, --exec-path, etc.)
       let gIdx = 0;
       while (gIdx < args.length && args[gIdx].startsWith("-")) {
-        if (args[gIdx] === "-C" || args[gIdx] === "-c" || args[gIdx] === "--git-dir" || args[gIdx] === "--work-tree") {
+        const flag = args[gIdx];
+        if (flag === "-C" || flag === "--git-dir" || flag === "--work-tree") {
+          if (gIdx + 1 >= args.length) return false;
           gIdx += 2;
-        } else {
+        } else if (
+          flag === "--no-pager" ||
+          flag === "-P" ||
+          flag === "--bare" ||
+          flag === "--no-optional-locks" ||
+          flag === "--version" ||
+          flag === "-v" ||
+          flag === "--help" ||
+          flag === "-h" ||
+          flag.startsWith("--git-dir=") ||
+          flag.startsWith("--work-tree=")
+        ) {
           gIdx += 1;
+        } else {
+          return false;
         }
       }
       const sub = args[gIdx];
       if (!sub) return true;
+      const subArgs = args.slice(gIdx + 1);
+      const hasUnsafeGitSubFlag = subArgs.some(
+        (a) =>
+          a === "--output" ||
+          a.startsWith("--output=") ||
+          a === "--ext-diff" ||
+          a === "--textconv" ||
+          a === "--open-files-in-pager" ||
+          a.startsWith("--open-files-in-pager=")
+      );
+      if (hasUnsafeGitSubFlag) return false;
       if (GIT_READONLY_SUBCMDS.has(sub)) return true;
       if (sub === "branch") {
         const writeFlags = new Set(["-d", "-D", "--delete", "-m", "-M", "--move", "-c", "-C", "--copy", "-f", "--force"]);
-        return !args.slice(gIdx + 1).some((a) => writeFlags.has(a));
+        return !subArgs.some((a) => writeFlags.has(a));
       }
       if (sub === "tag") {
         const writeFlags = new Set(["-d", "--delete", "-f", "--force", "-a", "-s", "-m"]);
-        return !args.slice(gIdx + 1).some((a) => writeFlags.has(a));
+        return !subArgs.some((a) => writeFlags.has(a));
       }
       if (sub === "remote") {
-        const rest = args.slice(gIdx + 1);
-        return rest.length === 0 || (rest.length === 1 && (rest[0] === "-v" || rest[0] === "--verbose" || rest[0] === "show"));
+        return subArgs.length === 0 || (subArgs.length === 1 && (subArgs[0] === "-v" || subArgs[0] === "--verbose" || subArgs[0] === "show"));
       }
       return false;
     }
@@ -455,19 +532,102 @@ ls -la
     return false;
   }
 
+  function stripHeredocBodies(raw) {
+    const lines = String(raw || "").replace(/\r\n/g, "\n").split("\n");
+    const keptLines = [];
+    let i = 0;
+
+    while (i < lines.length) {
+      const line = lines[i];
+      const pending = [];
+      let cleaned = "";
+      let quote = null;
+
+      for (let j = 0; j < line.length; j++) {
+        const ch = line[j];
+        if (quote) {
+          if (ch === "\\" && quote === '"' && j + 1 < line.length) {
+            cleaned += ch + line[j + 1];
+            j++;
+            continue;
+          }
+          if (ch === quote) quote = null;
+          cleaned += ch;
+          continue;
+        }
+        if (ch === "'" || ch === '"') {
+          quote = ch;
+          cleaned += ch;
+          continue;
+        }
+        if (ch === "\\" && j + 1 < line.length) {
+          cleaned += ch + line[j + 1];
+          j++;
+          continue;
+        }
+        if (ch === "#" && (j === 0 || /\s/.test(line[j - 1]))) {
+          cleaned += line.slice(j);
+          break;
+        }
+        if (ch === "<" && line[j + 1] === "<" && line[j + 2] !== "<") {
+          const rest = line.slice(j);
+          const m = rest.match(/^<<(-?)\s*(?:(['"])([A-Za-z0-9_]+)\2|\\([A-Za-z0-9_]+)|([A-Za-z0-9_]+))/);
+          if (!m) {
+            return null;
+          }
+          const stripTabs = m[1] === "-";
+          const quoted = Boolean(m[2] || m[4]);
+          const tag = m[3] || m[4] || m[5];
+          pending.push({ tag, stripTabs, quoted });
+          cleaned += " ";
+          j += m[0].length - 1;
+          continue;
+        }
+        cleaned += ch;
+      }
+
+      keptLines.push(cleaned);
+      i++;
+
+      for (const hd of pending) {
+        let closed = false;
+        while (i < lines.length) {
+          const bodyLine = lines[i];
+          i++;
+          const candidate = hd.stripTabs ? bodyLine.replace(/^\t+/, "") : bodyLine;
+          if (candidate === hd.tag) {
+            closed = true;
+            break;
+          }
+          // Unquoted heredoc delimiters expand $(...) and backticks in bash
+          if (!hd.quoted && (bodyLine.includes("$(") || bodyLine.includes("`"))) {
+            return null;
+          }
+        }
+        if (!closed) {
+          return null;
+        }
+      }
+    }
+
+    return keptLines.join("\n");
+  }
+
   function classifyCommandTier(command) {
     const raw = String(command || "").trim();
     if (!raw) return "exec";
     if (isReadOnlyCommand(raw)) return "read-only";
 
-    // Strip heredoc bodies before splitting shell segments so heredoc content doesn't break segment check
-    const withoutHeredocBodies = raw.replace(/<<-?\s*['"]?([A-Za-z0-9_]+)['"]?[\s\S]*?\n\1(?=\s*$|\s*[;&|])/g, "");
+    // Strip heredoc bodies line-by-line while keeping trailing commands on the header line for validation
+    const withoutHeredocBodies = stripHeredocBodies(raw);
+    if (withoutHeredocBodies === null) return "exec";
     const segments = splitShellSegments(withoutHeredocBodies);
     if (segments && segments.length > 0 && segments.every((seg) => isSingleSegmentAutoEditSafe(seg))) {
       return "auto-edit";
     }
     return "exec";
   }
+  // --- END CLS_PERMISSION_CLASSIFIER ---
 
   function isAutoModeActive() {
     return getEffectivePermissionMode() !== "off";
@@ -2646,6 +2806,8 @@ ls -la
       raw = [...root.querySelectorAll(".user-message, .chat-markdown")].filter(
         (el) => !el.closest(".thinking-chain-container")
       );
+    } else if (PLATFORM === "ptero") {
+      raw = [...document.querySelectorAll(".chat-msg.user:not(.typing), .chat-msg.assistant:not(.typing)")];
     } else {
       const conversation = document.querySelector('[data-thread-find-target="conversation"]') || document;
       raw = [...conversation.querySelectorAll('article[data-testid^="conversation-turn-"], [data-turn-key], [data-message-author-role]')];
@@ -2938,6 +3100,8 @@ ls -la
       nodes = [...root.querySelectorAll(".user-message, .chat-markdown")].filter(
         (el) => !el.closest(".thinking-chain-container")
       );
+    } else if (PLATFORM === "ptero") {
+      nodes = [...document.querySelectorAll(".chat-msg.user:not(.typing), .chat-msg.assistant:not(.typing)")];
     } else {
       const conversation = document.querySelector('[data-thread-find-target="conversation"]') || document;
       nodes = [...conversation.querySelectorAll("[data-message-author-role]")];

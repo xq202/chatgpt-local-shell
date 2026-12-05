@@ -7,11 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.6.3] - 2026-12-05
+
 ### Added
+- **Z.ai (`chat.z.ai`) & Ptero (`ptero.pro`) platform support**: Added platform detection, composer/send/streaming/code-block adapters, `zai:<id>` & `ptero:<id>` session ID tracking, and Ptero turn/context extraction across `extension/content.js`, `extension/manifest.json`, and `extension/popup.html`.
 - **Collapsible floating pill (`#cls-floating-pill`)**: Added a collapse/expand toggle button (`▾` / `▸`) to minimize the floating toolbar into a compact status badge (`pillDot` + expand button) so it does not obstruct chat content, persisting `pillCollapsed` state in `chrome.storage.local` and clamping right-edge coordinates when expanded.
+- **Automated test coverage**: Added `extension.test.ts` (7 test suites covering `extension/content.js` permission classification & heredoc/quote/git/sed guards) and expanded `server.test.ts` with 4 regression tests (35/35 total passing).
 
 ### Performance
-- **DOM pruning for older conversation turns**: Replaced older offscreen turns beyond the recent window with lightweight `.cls-pruned-placeholder` bars featuring a one-click restore button (`Mở lại`), while narrowing incremental code-block scans to the final 2 turns.
+- **DOM pruning for older conversation turns**: Replaced older offscreen turns beyond the unified 4/8 tail window with lightweight `.cls-pruned-placeholder` bars featuring a one-click restore button (`Mở lại`), while narrowing incremental code-block scans to the final 2 turns.
+
+### Fixed
+- **Multi-layer auto-run deduplication**: Added content-snapshot fallback tracking keys (`snap:`) for Z.ai/Ptero, scroll-virtualization & historical mount suppression, streaming-aware route-change handling, Ptero send-button interaction tracking, and recovery when `no-shell` skips happen before Z.ai DOM remounts.
+- **Header-trusted language detection for Z.ai & Ptero**: Read explicit code block language headers and guarded fallback shell detection against multi-line programming constructs so example code blocks are not misclassified as `shell-exec`.
+- **`cls-file` edge cases**: Replaced `ALLOWED_ROOT + path.sep` prefix checks with `path.relative`-based `isPathInsideRoot()` (fixing `ALLOWED_ROOT="/"`), skipped `.cls-logs` in `cls-file search`, and guarded against broken/escaping/cyclic symlinks via `lstatSync`.
+- **`POST /checkpoint/rollback` missing parent directory handling**: Handled `ENOENT` when a checkpointed file's parent directory was removed before rollback (safely skipping already-removed new files and recreating verified in-root directories before restoring backups).
+- **Popup directory limit label & `AGENTS.md` cleanup**: Updated directory truncation notice in `extension/popup.js` to display actual returned count (`250` instead of hardcoded `100`) and removed leaked shell wrapper lines from `AGENTS.md`.
+
+### Security
+- **Hardened extension permission classifier (`extension/content.js`)**: Blocked `$(...)` and backtick command substitution inside double quotes, replaced regex heredoc stripping with line-aware `stripHeredocBodies()` (preserving header trailing commands and rejecting unquoted heredocs containing command substitution), restricted `git` read-only global/subcommand flags (blocking `-c`, `--config-env`, `--exec-path`, `--output`, `--ext-diff`, `--open-files-in-pager`), and restricted read-only `sed` to safe quiet print/quit expressions (`-n`).
+- **Hardened Web Dashboard & CORS (`server.ts`)**: Removed CORS headers from `GET /` and `GET /index.html` (preventing cross-origin reads of HTML embedding `AUTH_TOKEN`), added `X-Content-Type-Options: nosniff` and `Cache-Control: no-store`, escaped `HOST`/`ALLOWED_ROOT` with `escapeHtml()`, serialized `AUTH_TOKEN` via `JSON.stringify`, tightened localhost origin prefix checks, stopped emitting fallback `Access-Control-Allow-Origin` for unknown origins, and added `X-Output-Mode` + all 7 supported web origins to API CORS allowlist.
+
+### Changed
+- Bumped version to `1.6.3` across `package.json`, `server.ts`, `extension/manifest.json`, `extension/popup.html`, `README.md`, and `server.test.ts`; synced Dashboard `copyPrompt()` with the latest `SYSTEM_PROMPT`.
+- Refactored platform detection/labels in `extension/content.js` into lookup maps and expanded `tsconfig.json` `include` to typecheck `server.test.ts`, `extension.test.ts`, and `scripts/setup.ts`.
 
 ## [1.6.2] - 2026-12-01
 
@@ -115,7 +134,8 @@ HTTP server, enabling agentic terminal workflows with strict guardrails.
 ### Tests
 - 19 integration tests covering auth, CORS, session persistence, `cls-file` operations, post-edit diagnostics, output truncation, turn checkpoint/rollback, and Context Manager endpoints.
 
-[Unreleased]: https://github.com/xq202/chatgpt-local-shell/compare/v1.6.2...HEAD
+[Unreleased]: https://github.com/xq202/chatgpt-local-shell/compare/v1.6.3...HEAD
+[1.6.3]: https://github.com/xq202/chatgpt-local-shell/compare/v1.6.2...v1.6.3
 [1.6.2]: https://github.com/xq202/chatgpt-local-shell/compare/v1.6.1...v1.6.2
 [1.6.1]: https://github.com/xq202/chatgpt-local-shell/compare/v1.6.0...v1.6.1
 [1.6.0]: https://github.com/xq202/chatgpt-local-shell/compare/v1.5.0...v1.6.0

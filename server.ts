@@ -3,7 +3,7 @@ import * as path from "node:path";
 import * as os from "node:os";
 import * as crypto from "node:crypto";
 
-const VERSION = "1.6.2";
+const VERSION = "1.6.3";
 const HOST = process.env.HOST || "127.0.0.1";
 const PORT = Number(process.env.PORT || 19888);
 const STATE_DIR = process.env.CLS_STATE_DIR?.trim()
@@ -148,23 +148,40 @@ function timingSafeEqualStr(a: string, b: string): boolean {
   return crypto.timingSafeEqual(ha, hb);
 }
 
+const ALLOWED_WEB_ORIGINS = new Set([
+  "https://chatgpt.com",
+  "https://gemini.google.com",
+  "https://chat.deepseek.com",
+  "https://chat.qwen.ai",
+  "https://copilot.com",
+  "https://copilot.microsoft.com",
+  "https://chat.z.ai",
+  "https://ptero.pro",
+]);
+
 function corsHeaders(req: Request): Record<string, string> {
   const origin = req.headers.get("origin") || "";
+  const isLocalOrigin =
+    origin === "http://127.0.0.1" ||
+    origin.startsWith("http://127.0.0.1:") ||
+    origin === "http://localhost" ||
+    origin.startsWith("http://localhost:");
   const allowed =
-    origin === "https://chatgpt.com" ||
-    origin === "https://gemini.google.com" ||
+    ALLOWED_WEB_ORIGINS.has(origin) ||
     origin.startsWith("chrome-extension://") ||
     origin.startsWith("moz-extension://") ||
-    origin.startsWith("http://127.0.0.1") ||
-    origin.startsWith("http://localhost");
+    isLocalOrigin;
 
-  return {
-    "Access-Control-Allow-Origin": allowed ? origin : "https://chatgpt.com",
+  const result: Record<string, string> = {
     "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
-    "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Execution-Id, X-Session-Id",
+    "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Execution-Id, X-Session-Id, X-Output-Mode",
     "Access-Control-Allow-Private-Network": "true",
     "Vary": "Origin",
   };
+  if (allowed) {
+    result["Access-Control-Allow-Origin"] = origin;
+  }
+  return result;
 }
 
 function isPathInsideRoot(root: string, target: string): boolean {
@@ -1116,8 +1133,8 @@ function getDashboardHtml(): string {
     <div class="grid">
       <div class="card">
         <h3>Runner Configuration</h3>
-        <p style="font-size: 13px; color: var(--text-muted); margin-bottom: 8px;">Address: <strong style="color:var(--text)">http://${HOST}:${PORT}</strong></p>
-        <p style="font-size: 13px; color: var(--text-muted); margin-bottom: 12px;">Allowed Root: <strong style="color:var(--text)">${ALLOWED_ROOT}</strong></p>
+        <p style="font-size: 13px; color: var(--text-muted); margin-bottom: 8px;">Address: <strong style="color:var(--text)">http://${escapeHtml(HOST)}:${PORT}</strong></p>
+        <p style="font-size: 13px; color: var(--text-muted); margin-bottom: 12px;">Allowed Root: <strong style="color:var(--text)">${escapeHtml(ALLOWED_ROOT)}</strong></p>
         <div class="mono-box">
           <span id="tokenText">••••••••••••••••••••••••</span>
           <button class="btn btn-secondary" style="padding:4px 8px; font-size:11px;" onclick="toggleToken(this)">Show</button>
@@ -1166,7 +1183,7 @@ function getDashboardHtml(): string {
   </div>
 
   <script>
-    const REAL_TOKEN = "${AUTH_TOKEN}";
+    const REAL_TOKEN = ${JSON.stringify(AUTH_TOKEN).replace(/</g, "\\u003c")};
     let tokenVisible = false;
 
     function toggleToken(btn) {
@@ -1207,26 +1224,32 @@ function getDashboardHtml(): string {
     async function copyPrompt() {
       const tick = String.fromCharCode(96);
       let prompt = [
-        "Bạn đang làm việc với cầu nối Local Shell trên máy tính của tôi, dùng trong ChatGPT hoặc Google Gemini.",
-        "Khi cần kiểm tra file, đọc code, sửa file hoặc chạy lệnh trên máy tôi, hãy xuất ĐÚNG một code block có ngôn ngữ là " + tick + "shell-exec" + tick + " chứa lệnh bash cần chạy, ví dụ:",
+        "Bạn đang kết nối với máy thật của tôi qua **Local Shell Bridge**.",
+        "Chỉ khi **tôi yêu cầu** đọc/sửa file, chạy test/build hoặc thực thi lệnh trên máy tôi, hãy xuất **DUY NHẤT một** code block " + tick + "shell-exec" + tick + " ở cuối phản hồi, ví dụ:",
         "",
         tick.repeat(3) + "shell-exec",
         "ls -la",
         tick.repeat(3),
         "",
-        "Công cụ thao tác file có sẵn (ưu tiên dùng thay vì sed/awk/bun -e):",
-        "- " + tick + "cls-file read <path> [start] [end]" + tick + " : đọc file kèm số dòng (mặc định tối đa 250 dòng/lần)",
-        "- " + tick + "cls-file search <pattern> [path]" + tick + " : tìm chuỗi/regex trong thư mục",
-        "- " + tick + "cls-file patch <path> <<'EOF'" + tick + " : sửa chính xác theo khối SEARCH/REPLACE",
-        "- " + tick + "cls-file replace-lines <path> <start> <end>" + tick + " : thay thế khoảng dòng",
-        "- " + tick + "cls-file write <path>" + tick + " : tạo mới hoặc ghi đè file an toàn",
-        "- " + tick + "cls-file undo <path>" + tick + " / " + tick + "cls-file history <path>" + tick + " : hoàn tác hoặc xem lịch sử backup",
+        "### Quy Tắc Thực Thi (Bắt Buộc)",
+        "1. **Không tự ý hành động khi khởi tạo**: Nếu tin nhắn chỉ cung cấp hướng dẫn kết nối và ngữ cảnh dự án mà **chưa có yêu cầu công việc cụ thể**, **KHÔNG** xuất block " + tick + "shell-exec" + tick + " và không tự ý chạy lệnh kiểm tra, đọc file hay chạy test — chỉ xác nhận ngắn gọn đã sẵn sàng và chờ yêu cầu của tôi.",
+        "2. **1 lượt = 1 block " + tick + "shell-exec" + tick + "**: KHÔNG xuất nhiều block " + tick + "shell-exec" + tick + " trong cùng một câu trả lời. Sau khi xuất block, DỪNG lại và chờ phản hồi " + tick + "[Local Shell Result]" + tick + " rồi mới đi bước tiếp theo.",
+        "3. **Không dùng sandbox nội bộ**: Mọi thao tác kiểm tra dự án thật đều chạy qua " + tick + "shell-exec" + tick + ". Nếu chỉ viết ví dụ minh họa cho tôi đọc tham khảo, dùng " + tick.repeat(3) + "bash (KHÔNG dùng " + tick + "shell-exec" + tick + ").",
+        "4. **Giữ nguyên " + tick + "cwd" + tick + " theo phiên**: Thư mục làm việc được lưu xuyên suốt cuộc chat; sau khi " + tick + "cd <project>" + tick + ", các lượt sau không cần " + tick + "cd" + tick + " lại.",
+        "5. **Quy trình làm việc chuẩn**:",
+        "   - Đọc trước khi sửa: dùng " + tick + "cls-file outline" + tick + " / " + tick + "cls-file search" + tick + " / " + tick + "cls-file read" + tick + " (khớp 100% nội dung gốc trước khi patch).",
+        "   - Xử lý Post-Edit Diagnostics: ngay sau mỗi lần ghi/sửa file, hệ thống tự kiểm tra lỗi cú pháp/TypeScript/Python; nếu thấy cảnh báo " + tick + "⚠️ [Post-Edit Diagnostics]" + tick + ", hãy sửa ngay ở lượt kế tiếp.",
+        "   - Gọn output & tránh treo: không dùng lệnh tương tác (" + tick + "vim" + tick + ", " + tick + "less" + tick + ", " + tick + "git add -p" + tick + ", " + tick + "npm init" + tick + "); khi output dài bị cắt và lưu vào " + tick + ".cls-logs/" + tick + ", dùng " + tick + "cls-file read" + tick + " để đọc đúng đoạn cần thiết.",
         "",
-        "Quy tắc:",
-        "- Chỉ xuất lệnh " + tick + "shell-exec" + tick + " khi cần thao tác trên máy thật, KHÔNG dùng sandbox nội bộ của bạn.",
-        "- Thư mục làm việc (" + tick + "cwd" + tick + ") được giữ xuyên suốt phiên chat.",
-        "- Chờ kết quả " + tick + "[Local Shell Result]" + tick + " rồi mới tiếp tục bước tiếp theo.",
-        "- Ưu tiên lệnh ngắn gọn, an toàn, không in output quá dài."
+        "### Công Cụ " + tick + "cls-file" + tick + " (Ưu Tiên Dùng Thay " + tick + "sed" + tick + "/" + tick + "awk" + tick + "/" + tick + "cat <<EOF" + tick + ")",
+        "- " + tick + "cls-file outline <path>" + tick + " — liệt kê class, function, interface, type kèm số dòng",
+        "- " + tick + "cls-file read <path> [start] [end]" + tick + " — đọc file kèm số dòng (tối đa 250 dòng/lần)",
+        "- " + tick + "cls-file search <pattern> [path]" + tick + " — tìm chuỗi/regex trong dự án",
+        "- " + tick + "cls-file patch <path> <<'EOF'" + tick + " — sửa theo khối " + tick + "<<<<<<< SEARCH ... ======= ... >>>>>>> REPLACE" + tick,
+        "- " + tick + "cls-file multi-patch <<'EOF'" + tick + " — sửa đồng thời nhiều file với các mục " + tick + "=== FILE: <path> ===" + tick,
+        "- " + tick + "cls-file replace-lines <path> <start> <end> <<'EOF'" + tick + " — thay thế khoảng dòng",
+        "- " + tick + "cls-file write <path> <<'EOF'" + tick + " — tạo mới hoặc ghi đè file nguyên tử",
+        "- " + tick + "cls-file undo <path>" + tick + " / " + tick + "cls-file history <path>" + tick + " — hoàn tác hoặc xem lịch sử backup"
       ].join(String.fromCharCode(10));
 
       try {
@@ -1318,12 +1341,13 @@ Bun.serve({
       return new Response(null, { status: 204, headers });
     }
 
-    // Dashboard root page
+    // Dashboard root page (never attach CORS headers to HTML containing AUTH_TOKEN)
     if (req.method === "GET" && (url.pathname === "/" || url.pathname === "/index.html")) {
       return new Response(getDashboardHtml(), {
         headers: {
-          ...headers,
           "Content-Type": "text/html; charset=utf-8",
+          "X-Content-Type-Options": "nosniff",
+          "Cache-Control": "no-store",
         },
       });
     }
@@ -1697,8 +1721,100 @@ Bun.serve({
         const revertedFiles: string[] = [];
         for (let i = toRevert.length - 1; i >= 0; i--) {
           const item = toRevert[i];
-          const safeTarget = resolveSafeCwd(path.dirname(item.targetPath));
-          const resolvedFile = path.join(safeTarget, path.basename(item.targetPath));
+          const rawParentDir = path.resolve(path.dirname(item.targetPath));
+          const fileName = path.basename(item.targetPath);
+          let safeTarget: string | null = null;
+          let reconstructedParent: string | null = null;
+
+          try {
+            safeTarget = resolveSafeCwd(rawParentDir);
+          } catch (err: any) {
+            if (err?.code === "ENOENT") {
+              // Parent directory no longer exists: validate nearest existing ancestor is inside ALLOWED_ROOT
+              let existingAncestor = rawParentDir;
+              while (!fs.existsSync(existingAncestor)) {
+                const nextAncestor = path.dirname(existingAncestor);
+                if (nextAncestor === existingAncestor) break;
+                existingAncestor = nextAncestor;
+              }
+              let realAncestor: string;
+              try {
+                realAncestor = fs.realpathSync(existingAncestor);
+              } catch {
+                return Response.json(
+                  { ok: false, error: `Cannot resolve rollback parent ancestor: ${rawParentDir}` },
+                  { status: 403, headers }
+                );
+              }
+              if (!isPathInsideRoot(ALLOWED_ROOT, realAncestor)) {
+                return Response.json(
+                  { ok: false, error: `Rollback target outside ALLOWED_ROOT: ${item.targetPath}` },
+                  { status: 403, headers }
+                );
+              }
+              const missingSub = path.relative(existingAncestor, rawParentDir);
+              if (
+                missingSub === ".." ||
+                missingSub.startsWith(`..${path.sep}`) ||
+                path.isAbsolute(missingSub)
+              ) {
+                return Response.json(
+                  { ok: false, error: `Rollback target outside ALLOWED_ROOT: ${item.targetPath}` },
+                  { status: 403, headers }
+                );
+              }
+              reconstructedParent = path.join(realAncestor, missingSub);
+              if (!isPathInsideRoot(ALLOWED_ROOT, reconstructedParent)) {
+                return Response.json(
+                  { ok: false, error: `Rollback target outside ALLOWED_ROOT: ${item.targetPath}` },
+                  { status: 403, headers }
+                );
+              }
+            } else {
+              return Response.json(
+                { ok: false, error: err?.message || `Rollback target outside ALLOWED_ROOT: ${item.targetPath}` },
+                { status: 403, headers }
+              );
+            }
+          }
+
+          if (!safeTarget && reconstructedParent) {
+            const reconstructedFile = path.join(reconstructedParent, fileName);
+            if (!isPathInsideRoot(ALLOWED_ROOT, reconstructedFile)) {
+              return Response.json(
+                { ok: false, error: `Rollback target outside ALLOWED_ROOT: ${reconstructedFile}` },
+                { status: 403, headers }
+              );
+            }
+            const relFile = path.relative(ALLOWED_ROOT, reconstructedFile);
+            const fileSlug = relFile.replace(/[^a-zA-Z0-9._-]/g, "_") || "root-file";
+            const bakDir = path.join(ALLOWED_ROOT, ".cls-backups", fileSlug);
+            const bakPath = path.join(bakDir, `${item.snapshotId}.bak`);
+            const metaPath = path.join(bakDir, `${item.snapshotId}.meta.json`);
+
+            if (!item.existed || !fs.existsSync(bakPath)) {
+              // Newly created file (and its parent directory) is already removed, or no backup payload exists
+              try { fs.unlinkSync(bakPath); } catch {}
+              try { fs.unlinkSync(metaPath); } catch {}
+              if (!revertedFiles.includes(relFile)) {
+                revertedFiles.push(relFile);
+              }
+              continue;
+            }
+
+            // Existing file's parent directory was deleted before rollback: recreate safely inside ALLOWED_ROOT
+            fs.mkdirSync(reconstructedParent, { recursive: true });
+            try {
+              safeTarget = resolveSafeCwd(reconstructedParent);
+            } catch (err: any) {
+              return Response.json(
+                { ok: false, error: err?.message || `Rollback parent outside ALLOWED_ROOT: ${reconstructedParent}` },
+                { status: 403, headers }
+              );
+            }
+          }
+
+          const resolvedFile = path.join(safeTarget!, fileName);
           if (!isPathInsideRoot(ALLOWED_ROOT, resolvedFile)) {
             return Response.json(
               { ok: false, error: `Rollback target outside ALLOWED_ROOT: ${resolvedFile}` },
